@@ -1,4 +1,4 @@
-import type { ExploreFilters, MenuItem, Outlet } from './types';
+import type { ExploreFilters, MenuItem, Outlet } from './types.js';
 
 export function filterOutletsAndItems(
   outlets: Outlet[],

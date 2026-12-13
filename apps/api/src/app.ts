@@ -1,10 +1,10 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
 import type { DietaryType, OrderStatus } from '@foodcourt/shared';
-import { initDatabase } from './db';
-import { SandboxPaymentProvider } from './payments';
-import { FoodCourtService, ServiceError } from './service';
-import { OrderEventHub } from './sse';
+import { initDatabase } from './db.js';
+import { SandboxPaymentProvider } from './payments.js';
+import { FoodCourtService, ServiceError } from './service.js';
+import { OrderEventHub } from './sse.js';
 
 function parseCsv(value: unknown): string[] {
   if (typeof value !== 'string' || !value.trim()) return [];

@@ -19,8 +19,8 @@ import {
   type PaymentRecord,
   type PaymentStatus,
 } from '@foodcourt/shared';
-import type { PaymentProvider } from './payments';
-import type { OrderEventHub } from './sse';
+import type { PaymentProvider } from './payments.js';
+import type { OrderEventHub } from './sse.js';
 
 const TAX_RATE = 0.05;
 const PLATFORM_FEE_CENTS = 1500;

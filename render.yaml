@@ -3,7 +3,7 @@ services:
     name: foodcourt-api
     runtime: node
     plan: free
-    buildCommand: npm install && npm run build:shared && npm run build:api
+    buildCommand: npm install --include=dev && npm run build:shared && npm run build:api
     startCommand: npm run start --workspace=@foodcourt/api
     healthCheckPath: /health
     envVars:
@@ -24,7 +24,7 @@ services:
     name: foodcourt-web
     runtime: node
     plan: free
-    buildCommand: npm install && npm run build:shared && npm run build:web
+    buildCommand: npm install --include=dev && npm run build:shared && npm run build:web
     startCommand: npm run start --workspace=@foodcourt/web
     envVars:
       - key: NODE_VERSION

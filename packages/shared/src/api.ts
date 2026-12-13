@@ -8,7 +8,7 @@ import type {
   OrderStatus,
   OutletOrderRecord,
   ParentOrder,
-} from './types';
+} from './types.js';
 
 export class ApiError extends Error {
   constructor(

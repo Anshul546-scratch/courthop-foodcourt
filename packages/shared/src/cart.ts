@@ -1,4 +1,4 @@
-import type { CartItem, CartSummary, OutletCartGroup } from './types';
+import type { CartItem, CartSummary, OutletCartGroup } from './types.js';
 
 const TAX_RATE = 0.05;
 const PLATFORM_FEE_PER_ORDER_CENTS = 1500; // ₹15.00
