@@ -1,0 +1,38 @@
+services:
+  - type: web
+    name: foodcourt-api
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build:shared && npm run build:api
+    startCommand: npm run start --workspace=@foodcourt/api
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22.16.0"
+      - key: NODE_ENV
+        value: production
+    # Optional: On a paid Render Starter plan, uncomment below to persist SQLite across deploys:
+    # disk:
+    #   name: foodcourt-sqlite
+    #   mountPath: /var/data
+    #   sizeGB: 1
+    # And add envVar:
+    #   - key: DB_PATH
+    #     value: /var/data/foodcourt.db
+
+  - type: web
+    name: foodcourt-web
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build:shared && npm run build:web
+    startCommand: npm run start --workspace=@foodcourt/web
+    envVars:
+      - key: NODE_VERSION
+        value: "22.16.0"
+      - key: NODE_ENV
+        value: production
+      - key: API_HOST
+        fromService:
+          type: web
+          name: foodcourt-api
+          property: host

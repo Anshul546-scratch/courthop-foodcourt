@@ -1,0 +1,22 @@
+{
+  "name": "foodcourt-platform",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:api": "npm run dev --workspace=@foodcourt/api",
+    "dev:web": "npm run dev --workspace=@foodcourt/web",
+    "dev:mobile": "npm run start --workspace=@foodcourt/mobile",
+    "build:shared": "npm run build --workspace=@foodcourt/shared",
+    "build:api": "npm run build --workspace=@foodcourt/api",
+    "build:web": "npm run build --workspace=@foodcourt/web",
+    "test:api": "npm run test --workspace=@foodcourt/api",
+    "typecheck:mobile": "npm run typecheck --workspace=@foodcourt/mobile"
+  }
+}
