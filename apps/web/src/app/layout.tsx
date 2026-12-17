@@ -5,7 +5,7 @@ import './globals.css';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'CourtHop — Mall & Food Court Multi-Outlet Ordering',
+  title: 'ShopHop — Mall & Food Court Ordering',
   description:
     'Explore mall food court outlets, filter cuisines and dietary preferences, order across multiple stalls in one checkout, and track live kitchen status.',
 };

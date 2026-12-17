@@ -23,7 +23,7 @@ export function Navbar({ cartCount }: { cartCount?: number }) {
           </div>
           <div>
             <div className="text-base font-bold tracking-tight text-slate-900">
-              CourtHop
+              ShopHop
             </div>
             <div className="text-xs text-slate-500">
               Mall Food Court Ordering
@@ -55,7 +55,7 @@ export function Navbar({ cartCount }: { cartCount?: number }) {
             className={linkClass(pathname.startsWith('/vendor'))}
           >
             <ChefHat className="h-4 w-4" />
-            <span>Outlet Order Book</span>
+            <span>Vendor Portal</span>
           </Link>
         </nav>
       </div>

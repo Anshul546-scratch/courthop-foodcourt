@@ -21,6 +21,18 @@ async function startTestServer() {
   };
 }
 
+async function setOutletOpen(baseUrl: string, outletId: string, isOpen = true) {
+  const response = await fetch(
+    `${baseUrl}/api/vendor/outlets/${outletId}/availability`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ isOpen }),
+    },
+  );
+  assert.equal(response.status, 200);
+}
+
 test('multi-filter exploration narrows outlets and items accurately', async () => {
   const srv = await startTestServer();
   try {
@@ -47,9 +59,37 @@ test('multi-filter exploration narrows outlets and items accurately', async () =
   }
 });
 
+test('outlets start offline and accept orders after the vendor goes live', async () => {
+  const srv = await startTestServer();
+  try {
+    const checkout = () =>
+      fetch(`${srv.baseUrl}/api/orders/checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mallId: 'mall-orion',
+          customerName: 'Aarav',
+          customerPhone: '9876543210',
+          paymentMethod: 'UPI',
+          items: [{ menuItemId: 'item-sr-1', quantity: 1 }],
+        }),
+      });
+
+    const closedResponse = await checkout();
+    assert.equal(closedResponse.status, 409);
+
+    await setOutletOpen(srv.baseUrl, 'out-spice-route');
+    const liveResponse = await checkout();
+    assert.equal(liveResponse.status, 201);
+  } finally {
+    await srv.close();
+  }
+});
+
 test('failed payment does not create outlet order book entries', async () => {
   const srv = await startTestServer();
   try {
+    await setOutletOpen(srv.baseUrl, 'out-spice-route');
     const checkoutRes = await fetch(`${srv.baseUrl}/api/orders/checkout`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -95,6 +135,8 @@ test('multi-outlet checkout routes split sub-orders and streams live SSE events'
   const srv = await startTestServer();
   const sseAbort = new AbortController();
   try {
+    await setOutletOpen(srv.baseUrl, 'out-spice-route');
+    await setOutletOpen(srv.baseUrl, 'out-napoli-slice');
     // Connect to Spice Route SSE order book before placing order
     const sseRes = await fetch(
       `${srv.baseUrl}/api/stream/outlet/out-spice-route`,

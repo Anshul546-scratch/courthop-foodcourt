@@ -1,14 +1,20 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   BellRing,
   Check,
   ChefHat,
   Clock,
+  LogOut,
   Power,
   Radio,
   RefreshCw,
+  Search,
+  Timer,
+  TrendingUp,
+  Utensils,
   XCircle,
 } from 'lucide-react';
 import {
@@ -22,8 +28,52 @@ import {
 import { Navbar } from '@/components/Navbar';
 import { StatusPill } from '@/components/StatusPill';
 import { apiClient } from '@/lib/client';
+import {
+  clearVendorSession,
+  getVendorSession,
+} from '@/lib/vendor-session';
 
 export default function VendorOrderBookPage() {
+  const router = useRouter();
+  const [vendorContact, setVendorContact] = useState<string | null>(null);
+  const [sessionChecked, setSessionChecked] = useState(false);
+
+  useEffect(() => {
+    const contact = getVendorSession();
+    if (!contact) {
+      router.replace('/vendor/login');
+      return;
+    }
+    setVendorContact(contact);
+    setSessionChecked(true);
+  }, [router]);
+
+  if (!sessionChecked || !vendorContact) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-100 text-sm font-medium text-slate-500">
+        Opening vendor dashboard…
+      </main>
+    );
+  }
+
+  return (
+    <VendorDashboard
+      vendorContact={vendorContact}
+      onSignOut={() => {
+        clearVendorSession();
+        router.replace('/vendor/login');
+      }}
+    />
+  );
+}
+
+function VendorDashboard({
+  vendorContact,
+  onSignOut,
+}: {
+  vendorContact: string;
+  onSignOut: () => void;
+}) {
   const [malls, setMalls] = useState<Mall[]>([]);
   const [selectedMallId, setSelectedMallId] = useState<string>('mall-orion');
   const [outlets, setOutlets] = useState<Outlet[]>([]);
@@ -33,6 +83,7 @@ export default function VendorOrderBookPage() {
   const [lastAlertToken, setLastAlertToken] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
 
   // Load malls
   useEffect(() => {
@@ -160,45 +211,68 @@ export default function VendorOrderBookPage() {
   }
 
   const columns = useMemo(() => {
+    const visibleOrders = search.trim()
+      ? orders.filter((order) => {
+          const query = search.trim().toLowerCase();
+          return (
+            order.pickupToken.toLowerCase().includes(query) ||
+            order.customerName.toLowerCase().includes(query) ||
+            order.items.some((item) => item.itemName.toLowerCase().includes(query))
+          );
+        })
+      : orders;
+
     return {
-      newOrders: orders.filter((o) => o.status === 'NEW'),
-      inProgress: orders.filter(
+      newOrders: visibleOrders.filter((o) => o.status === 'NEW'),
+      inProgress: visibleOrders.filter(
         (o) => o.status === 'ACCEPTED' || o.status === 'PREPARING',
       ),
-      ready: orders.filter((o) => o.status === 'READY_FOR_PICKUP'),
-      closed: orders.filter(
+      ready: visibleOrders.filter((o) => o.status === 'READY_FOR_PICKUP'),
+      closed: visibleOrders.filter(
         (o) => o.status === 'COMPLETED' || o.status === 'REJECTED',
       ),
     };
-  }, [orders]);
+  }, [orders, search]);
+
+  const activeOrders = orders.filter(
+    (order) =>
+      order.status === 'NEW' ||
+      order.status === 'ACCEPTED' ||
+      order.status === 'PREPARING',
+  );
+  const readyCount = orders.filter(
+    (order) => order.status === 'READY_FOR_PICKUP',
+  ).length;
+  const todaysSales = orders
+    .filter((order) => order.status !== 'REJECTED')
+    .reduce((sum, order) => sum + order.subtotalCents, 0);
 
   return (
     <div className="min-h-screen bg-slate-100">
       <Navbar />
 
-      <div className="border-b border-slate-200 bg-slate-900 text-white">
-        <div className="mx-auto max-w-7xl px-4 py-5 sm:px-6">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+      <div className="border-b border-slate-800 bg-[#111827] text-white">
+        <div className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
+          <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
             <div>
               <div className="flex items-center gap-2.5">
                 <ChefHat className="h-6 w-6 text-orange-400" />
                 <h1 className="text-xl font-bold sm:text-2xl">
-                  Outlet Order Book (Live KDS)
+                  Kitchen
                 </h1>
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
                     streamConnected
-                      ? 'bg-emerald-500/20 text-emerald-300'
-                      : 'bg-rose-500/20 text-rose-300'
+                      ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-400/20'
+                      : 'bg-rose-500/15 text-rose-300 ring-1 ring-rose-400/20'
                   }`}
                 >
                   <Radio className="h-3.5 w-3.5" />
-                  {streamConnected ? 'Live Stream Active' : 'Offline'}
+                  {streamConnected ? 'Live' : 'Offline'}
                 </span>
               </div>
               <p className="mt-1 text-xs text-slate-300">
-                Customer orders paid on web or mobile route directly here in real
-                time.
+                {currentOutlet ? `${currentOutlet.name} · Stall ${currentOutlet.stallCode}` : 'Outlet order board'}
               </p>
             </div>
 
@@ -243,9 +317,19 @@ export default function VendorOrderBookPage() {
                   }`}
                 >
                   <Power className="h-3.5 w-3.5" />
-                  {currentOutlet.isOpen ? 'Accepting Orders' : 'Outlet Closed'}
+                  {currentOutlet.isOpen ? 'Pause Orders' : 'Go Live'}
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={onSignOut}
+                title={`Signed in as ${vendorContact}`}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign out
+              </button>
 
               <button
                 type="button"
@@ -264,7 +348,7 @@ export default function VendorOrderBookPage() {
         </div>
       </div>
 
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+      <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
         {error && (
           <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
             {error}
@@ -286,6 +370,59 @@ export default function VendorOrderBookPage() {
             </button>
           </div>
         )}
+
+        <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <StatCard
+            label="Active orders"
+            value={String(activeOrders.length)}
+            detail={`${columns.newOrders.length} waiting`}
+            icon={<Utensils className="h-5 w-5" />}
+            tone="amber"
+          />
+          <StatCard
+            label="Ready for pickup"
+            value={String(readyCount)}
+            detail={readyCount === 1 ? '1 ticket ready' : `${readyCount} tickets ready`}
+            icon={<Timer className="h-5 w-5" />}
+            tone="emerald"
+          />
+          <StatCard
+            label="Avg. prep time"
+            value={
+              activeOrders.length
+                ? `${Math.round(activeOrders.reduce((sum, order) => sum + order.estimatedPrepMins, 0) / activeOrders.length)}m`
+                : '0m'
+            }
+            detail="Across active tickets"
+            icon={<Clock className="h-5 w-5" />}
+            tone="sky"
+          />
+          <StatCard
+            label="Order value"
+            value={formatMoney(todaysSales)}
+            detail="Paid and preparing"
+            icon={<TrendingUp className="h-5 w-5" />}
+            tone="violet"
+          />
+        </div>
+
+        <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-base font-bold text-slate-950">Order board</h2>
+            <p className="text-xs text-slate-500">
+              Move each ticket through the kitchen workflow
+            </p>
+          </div>
+          <div className="relative w-full sm:w-72">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search token, guest or item"
+              className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-3 text-sm text-slate-900 shadow-sm outline-none placeholder:text-slate-400 focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+            />
+          </div>
+        </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
           <OrderColumn
@@ -318,6 +455,46 @@ export default function VendorOrderBookPage() {
           />
         </div>
       </main>
+    </div>
+  );
+}
+
+function StatCard({
+  label,
+  value,
+  detail,
+  icon,
+  tone,
+}: {
+  label: string;
+  value: string;
+  detail: string;
+  icon: React.ReactNode;
+  tone: 'amber' | 'emerald' | 'sky' | 'violet';
+}) {
+  const tones = {
+    amber: 'bg-amber-50 text-amber-700 ring-amber-100',
+    emerald: 'bg-emerald-50 text-emerald-700 ring-emerald-100',
+    sky: 'bg-sky-50 text-sky-700 ring-sky-100',
+    violet: 'bg-violet-50 text-violet-700 ring-violet-100',
+  };
+
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-slate-400">
+            {label}
+          </p>
+          <p className="mt-1 text-2xl font-black tracking-tight text-slate-950">
+            {value}
+          </p>
+        </div>
+        <div className={`rounded-xl p-2.5 ring-1 ${tones[tone]}`}>
+          {icon}
+        </div>
+      </div>
+      <p className="mt-2 text-xs text-slate-500">{detail}</p>
     </div>
   );
 }

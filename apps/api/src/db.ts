@@ -33,7 +33,7 @@ export function initDatabase(dbPath: string): DatabaseSync {
       rating REAL NOT NULL,
       review_count INTEGER NOT NULL,
       avg_prep_mins INTEGER NOT NULL,
-      is_open INTEGER NOT NULL DEFAULT 1,
+      is_open INTEGER NOT NULL DEFAULT 0,
       banner_color TEXT NOT NULL,
       emoji TEXT NOT NULL
     );
@@ -190,7 +190,7 @@ function seedIfEmpty(db: DatabaseSync) {
         rating: 4.7,
         reviewCount: 642,
         avgPrepMins: 12,
-        isOpen: 1,
+        isOpen: 0,
         bannerColor: '#EA580C',
         emoji: '🍛',
         items: [
@@ -259,7 +259,7 @@ function seedIfEmpty(db: DatabaseSync) {
         rating: 4.6,
         reviewCount: 518,
         avgPrepMins: 10,
-        isOpen: 1,
+        isOpen: 0,
         bannerColor: '#DC2626',
         emoji: '🍜',
         items: [
@@ -328,7 +328,7 @@ function seedIfEmpty(db: DatabaseSync) {
         rating: 4.8,
         reviewCount: 790,
         avgPrepMins: 14,
-        isOpen: 1,
+        isOpen: 0,
         bannerColor: '#16A34A',
         emoji: '🍕',
         items: [
@@ -387,7 +387,7 @@ function seedIfEmpty(db: DatabaseSync) {
         rating: 4.5,
         reviewCount: 430,
         avgPrepMins: 9,
-        isOpen: 1,
+        isOpen: 0,
         bannerColor: '#D97706',
         emoji: '🍔',
         items: [
@@ -445,7 +445,7 @@ function seedIfEmpty(db: DatabaseSync) {
         rating: 4.7,
         reviewCount: 312,
         avgPrepMins: 8,
-        isOpen: 1,
+        isOpen: 0,
         bannerColor: '#0D9488',
         emoji: '🥗',
         items: [
@@ -493,7 +493,7 @@ function seedIfEmpty(db: DatabaseSync) {
         rating: 4.9,
         reviewCount: 890,
         avgPrepMins: 6,
-        isOpen: 1,
+        isOpen: 0,
         bannerColor: '#7C3AED',
         emoji: '🍨',
         items: [
@@ -543,7 +543,7 @@ function seedIfEmpty(db: DatabaseSync) {
         rating: 4.6,
         reviewCount: 280,
         avgPrepMins: 10,
-        isOpen: 1,
+        isOpen: 0,
         bannerColor: '#E11D48',
         emoji: '🌮',
         items: [
@@ -581,7 +581,7 @@ function seedIfEmpty(db: DatabaseSync) {
         rating: 4.8,
         reviewCount: 410,
         avgPrepMins: 13,
-        isOpen: 1,
+        isOpen: 0,
         bannerColor: '#0284C7',
         emoji: '🥥',
         items: [

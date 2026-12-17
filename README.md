@@ -1,4 +1,4 @@
-# CourtHop — Mall & Food Court Multi-Outlet Ordering Platform
+# ShopHop — Mall & Food Court Multi-Outlet Ordering Platform
 
 A full-stack monorepo enabling mall visitors to explore food court outlets with multi-dimensional filters, place **multi-outlet orders in one checkout**, pay through a pluggable sandbox payment adapter, and route split sub-orders live to each outlet's **Order Book (KDS)**.
 
@@ -22,7 +22,8 @@ A full-stack monorepo enabling mall visitors to explore food court outlets with 
    ```
 3. Open:
    - Customer Web Storefront: `http://localhost:3000`
-   - Outlet Order Book (KDS): `http://localhost:3000/vendor`
+   - Vendor sign-in: `http://localhost:3000/vendor/login` (demo code: `123456`; authentication is simulated)
+   - Vendor dashboard / order book: `http://localhost:3000/vendor`
 4. Run the Expo mobile app:
    ```powershell
    npm.cmd run dev:mobile

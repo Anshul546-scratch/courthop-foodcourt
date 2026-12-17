@@ -219,7 +219,7 @@ export default function App() {
       <StatusBar style="dark" />
       {/* Header */}
       <View style={styles.header}>
-        <Text style={styles.brand}>CourtHop</Text>
+        <Text style={styles.brand}>ShopHop</Text>
         <Text style={styles.subtitle}>
           {explore?.mall.name ?? 'Mall Food Court Ordering'}
         </Text>
