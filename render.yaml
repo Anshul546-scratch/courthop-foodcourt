@@ -11,6 +11,10 @@ services:
         value: "22.16.0"
       - key: NODE_ENV
         value: production
+      - key: SHOPHOP_ADMIN_LOGIN_ID
+        sync: false
+      - key: SHOPHOP_ADMIN_PASSWORD
+        sync: false
     # Optional: On a paid Render Starter plan, uncomment below to persist SQLite across deploys:
     # disk:
     #   name: foodcourt-sqlite

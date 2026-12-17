@@ -2,9 +2,24 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { createApp } from '../src/app';
+import { hashPassword } from '../src/auth';
 
 async function startTestServer() {
+  const previousAdminId = process.env.SHOPHOP_ADMIN_LOGIN_ID;
+  const previousAdminPassword = process.env.SHOPHOP_ADMIN_PASSWORD;
+  process.env.SHOPHOP_ADMIN_LOGIN_ID = 'test-admin';
+  process.env.SHOPHOP_ADMIN_PASSWORD = 'test-admin-password';
   const { app, db } = createApp(':memory:');
+  for (const [loginId, outletId] of [
+    ['test-spice', 'out-spice-route'],
+    ['test-napoli', 'out-napoli-slice'],
+  ]) {
+    const { hash, salt } = hashPassword('test-vendor-password');
+    db.prepare(
+      `INSERT INTO vendor_accounts (login_id, outlet_id, password_hash, password_salt, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    ).run(loginId, outletId, hash, salt, new Date().toISOString());
+  }
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
     const s = app.listen(0, () => resolve(s));
   });
@@ -12,21 +27,34 @@ async function startTestServer() {
   const baseUrl = `http://127.0.0.1:${port}`;
   return {
     baseUrl,
+    loginVendor: async (loginId = 'test-spice') => {
+      const response = await fetch(`${baseUrl}/api/vendor/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ loginId, password: 'test-vendor-password' }),
+      });
+      assert.equal(response.status, 200);
+      return (await response.json() as { token: string }).token;
+    },
     close: async () => {
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve())),
       );
       db.close();
+      if (previousAdminId === undefined) delete process.env.SHOPHOP_ADMIN_LOGIN_ID;
+      else process.env.SHOPHOP_ADMIN_LOGIN_ID = previousAdminId;
+      if (previousAdminPassword === undefined) delete process.env.SHOPHOP_ADMIN_PASSWORD;
+      else process.env.SHOPHOP_ADMIN_PASSWORD = previousAdminPassword;
     },
   };
 }
 
-async function setOutletOpen(baseUrl: string, outletId: string, isOpen = true) {
+async function setOutletOpen(baseUrl: string, token: string, outletId: string, isOpen = true) {
   const response = await fetch(
     `${baseUrl}/api/vendor/outlets/${outletId}/availability`,
     {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({ isOpen }),
     },
   );
@@ -59,9 +87,121 @@ test('multi-filter exploration narrows outlets and items accurately', async () =
   }
 });
 
+test('vendor application requires admin approval before login and outlet creation', async () => {
+  const srv = await startTestServer();
+  try {
+    const courtsResponse = await fetch(
+      `${srv.baseUrl}/api/vendor/food-courts?pincode=560066`,
+    );
+    const courts = await courtsResponse.json() as { foodCourts: Array<{ id: string }> };
+    assert.ok(courts.foodCourts.some((court) => court.id === 'mall-orion'));
+
+    const applicationResponse = await fetch(`${srv.baseUrl}/api/vendor/applications`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        outletName: 'Test Noodle House',
+        outletAddress: 'Unit 12, Level 2',
+        pincode: '110001',
+        city: 'New Delhi',
+        newFoodCourtName: 'Central Delhi Food Hall',
+        newFoodCourtAddress: '100 Market Road',
+        cuisines: ['Chinese', 'Noodles'],
+        contactName: 'Test Owner',
+        email: 'owner@example.test',
+        phone: '+91 9876543210',
+        loginId: 'test-noodles',
+        password: 'strong-test-password',
+      }),
+    });
+    assert.equal(applicationResponse.status, 201);
+    const { application } = await applicationResponse.json() as {
+      application: { id: string; status: string };
+    };
+    assert.equal(application.status, 'PENDING');
+
+    const pendingLogin = await fetch(`${srv.baseUrl}/api/vendor/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ loginId: 'test-noodles', password: 'strong-test-password' }),
+    });
+    assert.equal(pendingLogin.status, 403);
+
+    const unauthorizedQueue = await fetch(`${srv.baseUrl}/api/admin/applications`);
+    assert.equal(unauthorizedQueue.status, 401);
+    const adminLogin = await fetch(`${srv.baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ loginId: 'test-admin', password: 'test-admin-password' }),
+    });
+    assert.equal(adminLogin.status, 200);
+    const { token: adminToken } = await adminLogin.json() as { token: string };
+    const queueResponse = await fetch(`${srv.baseUrl}/api/admin/applications`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const queue = await queueResponse.json() as {
+      applications: Array<{ id: string; status: string; password?: string }>;
+    };
+    assert.ok(queue.applications.some((item) => item.id === application.id));
+    assert.equal(queue.applications.find((item) => item.id === application.id)?.password, undefined);
+
+    const approvalResponse = await fetch(
+      `${srv.baseUrl}/api/admin/applications/${application.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ decision: 'APPROVED' }),
+      },
+    );
+    assert.equal(approvalResponse.status, 200);
+
+    const vendorLogin = await fetch(`${srv.baseUrl}/api/vendor/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ loginId: 'test-noodles', password: 'strong-test-password' }),
+    });
+    assert.equal(vendorLogin.status, 200);
+    const { token: vendorToken, profile } = await vendorLogin.json() as {
+      token: string;
+      profile: { outlet: { id: string; isOpen: boolean }; mall: { pincode: string } };
+    };
+    assert.equal(profile.outlet.isOpen, false);
+    assert.equal(profile.mall.pincode, '110001');
+
+    const menuResponse = await fetch(`${srv.baseUrl}/api/vendor/menu-items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${vendorToken}` },
+      body: JSON.stringify({
+        name: 'Chili Garlic Noodles',
+        description: 'Wok tossed noodles',
+        category: 'Noodles',
+        cuisine: 'Chinese',
+        dietaryType: 'VEG',
+        priceCents: 18900,
+        prepMins: 12,
+      }),
+    });
+    assert.equal(menuResponse.status, 201);
+    const { menuItem } = await menuResponse.json() as {
+      menuItem: { id: string; priceCents: number };
+    };
+    assert.equal(menuItem.priceCents, 18900);
+    const profileResponse = await fetch(`${srv.baseUrl}/api/vendor/me`, {
+      headers: { Authorization: `Bearer ${vendorToken}` },
+    });
+    const refreshedProfile = await profileResponse.json() as {
+      profile: { menuItems: Array<{ id: string }> };
+    };
+    assert.ok(refreshedProfile.profile.menuItems.some((item) => item.id === menuItem.id));
+  } finally {
+    await srv.close();
+  }
+});
+
 test('outlets start offline and accept orders after the vendor goes live', async () => {
   const srv = await startTestServer();
   try {
+    const token = await srv.loginVendor();
     const checkout = () =>
       fetch(`${srv.baseUrl}/api/orders/checkout`, {
         method: 'POST',
@@ -78,7 +218,7 @@ test('outlets start offline and accept orders after the vendor goes live', async
     const closedResponse = await checkout();
     assert.equal(closedResponse.status, 409);
 
-    await setOutletOpen(srv.baseUrl, 'out-spice-route');
+    await setOutletOpen(srv.baseUrl, token, 'out-spice-route');
     const liveResponse = await checkout();
     assert.equal(liveResponse.status, 201);
   } finally {
@@ -89,7 +229,8 @@ test('outlets start offline and accept orders after the vendor goes live', async
 test('failed payment does not create outlet order book entries', async () => {
   const srv = await startTestServer();
   try {
-    await setOutletOpen(srv.baseUrl, 'out-spice-route');
+    const token = await srv.loginVendor();
+    await setOutletOpen(srv.baseUrl, token, 'out-spice-route');
     const checkoutRes = await fetch(`${srv.baseUrl}/api/orders/checkout`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -123,6 +264,7 @@ test('failed payment does not create outlet order book entries', async () => {
 
     const vendorRes = await fetch(
       `${srv.baseUrl}/api/vendor/outlets/out-spice-route/orders`,
+      { headers: { Authorization: `Bearer ${token}` } },
     );
     const vendorData = (await vendorRes.json()) as { orders: unknown[] };
     assert.equal(vendorData.orders.length, 0);
@@ -135,11 +277,18 @@ test('multi-outlet checkout routes split sub-orders and streams live SSE events'
   const srv = await startTestServer();
   const sseAbort = new AbortController();
   try {
-    await setOutletOpen(srv.baseUrl, 'out-spice-route');
-    await setOutletOpen(srv.baseUrl, 'out-napoli-slice');
+    const spiceToken = await srv.loginVendor();
+    const napoliToken = await srv.loginVendor('test-napoli');
+    await setOutletOpen(srv.baseUrl, spiceToken, 'out-spice-route');
+    await setOutletOpen(srv.baseUrl, napoliToken, 'out-napoli-slice');
+    const streamTokenResponse = await fetch(`${srv.baseUrl}/api/vendor/stream-token`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${spiceToken}` },
+    });
+    const { token: streamToken } = await streamTokenResponse.json() as { token: string };
     // Connect to Spice Route SSE order book before placing order
     const sseRes = await fetch(
-      `${srv.baseUrl}/api/stream/outlet/out-spice-route`,
+      `${srv.baseUrl}/api/stream/outlet/out-spice-route?token=${encodeURIComponent(streamToken)}`,
       { signal: sseAbort.signal },
     );
     assert.equal(sseRes.status, 200);
@@ -172,7 +321,7 @@ test('multi-outlet checkout routes split sub-orders and streams live SSE events'
     // Place a single multi-outlet order across Spice Route + Napoli Woodfire
     const checkoutRes = await fetch(`${srv.baseUrl}/api/orders/checkout`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spiceToken}` },
       body: JSON.stringify({
         mallId: 'mall-orion',
         customerName: 'Diya',
@@ -191,7 +340,7 @@ test('multi-outlet checkout routes split sub-orders and streams live SSE events'
 
     const confirmRes = await fetch(`${srv.baseUrl}/api/payments/confirm`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spiceToken}` },
       body: JSON.stringify({
         paymentId: paymentIntent.paymentId,
         outcome: 'SUCCESS',
@@ -231,7 +380,7 @@ test('multi-outlet checkout routes split sub-orders and streams live SSE events'
       `${srv.baseUrl}/api/vendor/orders/${spiceSubOrder.id}/status`,
       {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spiceToken}` },
         body: JSON.stringify({ status: 'PREPARING' }),
       },
     );
@@ -246,7 +395,7 @@ test('multi-outlet checkout routes split sub-orders and streams live SSE events'
       `${srv.baseUrl}/api/vendor/orders/${spiceSubOrder.id}/status`,
       {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spiceToken}` },
         body: JSON.stringify({ status: 'COMPLETED' }),
       },
     );

@@ -2,12 +2,16 @@ import type {
   CheckoutRequest,
   CheckoutResponse,
   ConfirmPaymentRequest,
+  CreateMenuItemRequest,
   ExploreFilters,
   ExploreResponse,
   Mall,
   OrderStatus,
   OutletOrderRecord,
   ParentOrder,
+  VendorApplication,
+  VendorApplicationRequest,
+  VendorProfile,
 } from './types.js';
 
 export class ApiError extends Error {
@@ -20,7 +24,10 @@ export class ApiError extends Error {
   }
 }
 
-export function createFoodCourtClient(baseUrl: string) {
+export function createFoodCourtClient(
+  baseUrl: string,
+  getAuthToken?: () => string | null,
+) {
   const root = baseUrl.replace(/\/$/, '');
 
   async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -28,6 +35,7 @@ export function createFoodCourtClient(baseUrl: string) {
       ...init,
       headers: {
         'Content-Type': 'application/json',
+        ...(getAuthToken?.() ? { Authorization: `Bearer ${getAuthToken()}` } : {}),
         ...(init?.headers ?? {}),
       },
     });
@@ -46,6 +54,42 @@ export function createFoodCourtClient(baseUrl: string) {
 
   return {
     listMalls: () => request<{ malls: Mall[] }>('/api/malls'),
+    listFoodCourtsByPincode: (pincode: string) =>
+      request<{ foodCourts: Mall[] }>(
+        `/api/vendor/food-courts?pincode=${encodeURIComponent(pincode)}`,
+      ),
+    submitVendorApplication: (payload: VendorApplicationRequest) =>
+      request<{ application: VendorApplication }>('/api/vendor/applications', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    loginVendor: (loginId: string, password: string) =>
+      request<{ token: string; profile: VendorProfile }>('/api/vendor/login', {
+        method: 'POST',
+        body: JSON.stringify({ loginId, password }),
+      }),
+    getVendorProfile: () => request<{ profile: VendorProfile }>('/api/vendor/me'),
+    logoutVendor: () => request<{ ok: boolean }>('/api/vendor/logout', { method: 'POST' }),
+    createVendorMenuItem: (payload: CreateMenuItemRequest) =>
+      request<{ menuItem: VendorProfile['menuItems'][number] }>('/api/vendor/menu-items', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    createVendorStreamToken: () =>
+      request<{ token: string }>('/api/vendor/stream-token', { method: 'POST' }),
+    loginAdmin: (loginId: string, password: string) =>
+      request<{ token: string }>('/api/admin/login', {
+        method: 'POST',
+        body: JSON.stringify({ loginId, password }),
+      }),
+    listVendorApplications: () =>
+      request<{ applications: VendorApplication[] }>('/api/admin/applications'),
+    decideVendorApplication: (applicationId: string, decision: 'APPROVED' | 'REJECTED') =>
+      request<{ application: VendorApplication }>(
+        `/api/admin/applications/${encodeURIComponent(applicationId)}`,
+        { method: 'PATCH', body: JSON.stringify({ decision }) },
+      ),
+    logoutAdmin: () => request<{ ok: boolean }>('/api/admin/logout', { method: 'POST' }),
 
     exploreMall: (filters: ExploreFilters) => {
       const params = new URLSearchParams();
@@ -102,8 +146,8 @@ export function createFoodCourtClient(baseUrl: string) {
         },
       ),
 
-    outletStreamUrl: (outletId: string) =>
-      `${root}/api/stream/outlet/${encodeURIComponent(outletId)}`,
+    outletStreamUrl: (outletId: string, token: string) =>
+      `${root}/api/stream/outlet/${encodeURIComponent(outletId)}?token=${encodeURIComponent(token)}`,
 
     orderStreamUrl: (orderId: string) =>
       `${root}/api/stream/order/${encodeURIComponent(orderId)}`,

@@ -5,6 +5,12 @@ import { initDatabase } from './db.js';
 import { SandboxPaymentProvider } from './payments.js';
 import { FoodCourtService, ServiceError } from './service.js';
 import { OrderEventHub } from './sse.js';
+import { constantTimeEqual, issueSession, resolveSession, revokeSession } from './auth.js';
+
+type AuthenticatedRequest = Request & {
+  vendorOutletId?: string;
+  authToken?: string;
+};
 
 function parseCsv(value: unknown): string[] {
   if (typeof value !== 'string' || !value.trim()) return [];
@@ -24,12 +30,132 @@ export function createApp(dbPath: string) {
   app.use(cors());
   app.use(express.json());
 
+  const requireVendor = (req: Request, res: Response, next: NextFunction) => {
+    const token = req.header('authorization')?.replace(/^Bearer\s+/i, '');
+    const outletId = token ? resolveSession(db, token, 'VENDOR') : undefined;
+    if (!outletId) {
+      res.status(401).json({ error: 'Vendor sign-in required' });
+      return;
+    }
+    const authenticated = req as AuthenticatedRequest;
+    authenticated.vendorOutletId = outletId;
+    authenticated.authToken = token;
+    next();
+  };
+  const requireAdmin = (req: Request, res: Response, next: NextFunction) => {
+    const token = req.header('authorization')?.replace(/^Bearer\s+/i, '');
+    const subjectId = token ? resolveSession(db, token, 'ADMIN') : undefined;
+    if (!subjectId) {
+      res.status(401).json({ error: 'ShopHop admin sign-in required' });
+      return;
+    }
+    next();
+  };
+
   app.get('/health', (_req, res) => {
     res.json({ ok: true });
   });
 
   app.get('/api/malls', (_req, res) => {
     res.json({ malls: service.listMalls() });
+  });
+
+  app.get('/api/vendor/food-courts', (req, res) => {
+    const pincode = typeof req.query.pincode === 'string' ? req.query.pincode : '';
+    res.json({ foodCourts: service.listFoodCourtsByPincode(pincode) });
+  });
+
+  app.post('/api/vendor/applications', (req, res, next) => {
+    try {
+      const application = service.createVendorApplication(req.body);
+      res.status(201).json({ application });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/api/vendor/login', (req, res, next) => {
+    try {
+      const { token, profile } = service.loginVendor(req.body?.loginId, req.body?.password);
+      res.json({ token, profile });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/api/vendor/logout', requireVendor, (req, res) => {
+    const token = (req as AuthenticatedRequest).authToken;
+    if (token) revokeSession(db, token);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/vendor/me', requireVendor, (req, res, next) => {
+    try {
+      const outletId = (req as AuthenticatedRequest).vendorOutletId!;
+      const account = db.prepare(
+        'SELECT login_id FROM vendor_accounts WHERE outlet_id = ?',
+      ).get(outletId) as { login_id: string } | undefined;
+      if (!account) throw new ServiceError(401, 'Vendor account is no longer active');
+      res.json({ profile: service.getVendorProfile(outletId, account.login_id) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/api/vendor/menu-items', requireVendor, (req, res, next) => {
+    try {
+      const outletId = (req as AuthenticatedRequest).vendorOutletId!;
+      const menuItem = service.createVendorMenuItem(outletId, req.body);
+      res.status(201).json({ menuItem });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/api/vendor/stream-token', requireVendor, (req, res) => {
+    const outletId = (req as AuthenticatedRequest).vendorOutletId!;
+    res.json({ token: service.createVendorStreamToken(outletId) });
+  });
+
+  app.post('/api/admin/login', (req, res) => {
+    const adminLoginId = process.env.SHOPHOP_ADMIN_LOGIN_ID?.trim().toLowerCase();
+    const adminPassword = process.env.SHOPHOP_ADMIN_PASSWORD;
+    if (!adminLoginId || !adminPassword) {
+      res.status(503).json({
+        error: 'Admin access is not configured. Set SHOPHOP_ADMIN_LOGIN_ID and SHOPHOP_ADMIN_PASSWORD on the API service.',
+      });
+      return;
+    }
+    const loginId = typeof req.body?.loginId === 'string' ? req.body.loginId.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!constantTimeEqual(loginId, adminLoginId) || !constantTimeEqual(password, adminPassword)) {
+      res.status(401).json({ error: 'Invalid admin login ID or password' });
+      return;
+    }
+    res.json({ token: issueSession(db, 'ADMIN', adminLoginId) });
+  });
+
+  app.post('/api/admin/logout', requireAdmin, (req, res) => {
+    const token = req.header('authorization')?.replace(/^Bearer\s+/i, '');
+    if (token) revokeSession(db, token);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/admin/applications', requireAdmin, (_req, res) => {
+    res.json({ applications: service.listVendorApplications() });
+  });
+
+  app.patch('/api/admin/applications/:applicationId', requireAdmin, (req, res, next) => {
+    try {
+      const decision = req.body?.decision;
+      if (decision !== 'APPROVED' && decision !== 'REJECTED') {
+        throw new ServiceError(400, 'decision must be APPROVED or REJECTED');
+      }
+      const application = service.decideVendorApplication(req.params.applicationId, decision);
+      res.json({ application });
+    } catch (error) {
+      next(error);
+    }
   });
 
   app.get('/api/malls/:mallId/explore', (req, res, next) => {
@@ -84,8 +210,11 @@ export function createApp(dbPath: string) {
     }
   });
 
-  app.get('/api/vendor/outlets/:outletId/orders', (req, res, next) => {
+  app.get('/api/vendor/outlets/:outletId/orders', requireVendor, (req, res, next) => {
     try {
+      if ((req as AuthenticatedRequest).vendorOutletId !== req.params.outletId) {
+        throw new ServiceError(403, 'This outlet does not belong to your account');
+      }
       const orders = service.getOutletOrderBook(req.params.outletId);
       res.json({ orders });
     } catch (err) {
@@ -93,23 +222,34 @@ export function createApp(dbPath: string) {
     }
   });
 
-  app.patch('/api/vendor/orders/:outletOrderId/status', (req, res, next) => {
+  app.patch('/api/vendor/orders/:outletOrderId/status', requireVendor, (req, res, next) => {
     try {
       const status = req.body?.status as OrderStatus;
       if (!status) {
         throw new ServiceError(400, 'status is required');
       }
-      const outletOrder = service.updateOutletOrderStatus(req.params.outletOrderId, status);
+      const outletOrder = service.updateOutletOrderStatus(
+        req.params.outletOrderId,
+        status,
+        (req as AuthenticatedRequest).vendorOutletId,
+      );
       res.json({ outletOrder });
     } catch (err) {
       next(err);
     }
   });
 
-  app.patch('/api/vendor/outlets/:outletId/availability', (req, res, next) => {
+  app.patch('/api/vendor/outlets/:outletId/availability', requireVendor, (req, res, next) => {
     try {
-      const isOpen = Boolean(req.body?.isOpen);
-      res.json(service.toggleOutletOpen(req.params.outletId, isOpen));
+      if (typeof req.body?.isOpen !== 'boolean') {
+        throw new ServiceError(400, 'isOpen must be a boolean');
+      }
+      const isOpen = req.body.isOpen;
+      res.json(service.toggleOutletOpen(
+        req.params.outletId,
+        isOpen,
+        (req as AuthenticatedRequest).vendorOutletId,
+      ));
     } catch (err) {
       next(err);
     }
@@ -117,6 +257,11 @@ export function createApp(dbPath: string) {
 
   // Real-time SSE streams for Outlet Order Books & Customer Order Trackers
   app.get('/api/stream/outlet/:outletId', (req, res) => {
+    const streamToken = typeof req.query.token === 'string' ? req.query.token : '';
+    if (!service.isVendorStreamTokenValid(req.params.outletId, streamToken)) {
+      res.status(401).end();
+      return;
+    }
     const unsubscribe = hub.subscribeOutlet(req.params.outletId, res);
     req.on('close', unsubscribe);
   });

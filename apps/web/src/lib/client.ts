@@ -1,4 +1,5 @@
 import { createFoodCourtClient } from '@foodcourt/shared';
+import { getAuthToken } from './vendor-session';
 
 declare global {
   interface Window {
@@ -33,11 +34,23 @@ export function getApiBaseUrl(): string {
 }
 
 function client() {
-  return createFoodCourtClient(getApiBaseUrl());
+  return createFoodCourtClient(getApiBaseUrl(), getAuthToken);
 }
 
 export const apiClient: ReturnType<typeof createFoodCourtClient> = {
   listMalls: () => client().listMalls(),
+  listFoodCourtsByPincode: (pincode) => client().listFoodCourtsByPincode(pincode),
+  submitVendorApplication: (payload) => client().submitVendorApplication(payload),
+  loginVendor: (loginId, password) => client().loginVendor(loginId, password),
+  getVendorProfile: () => client().getVendorProfile(),
+  logoutVendor: () => client().logoutVendor(),
+  createVendorMenuItem: (payload) => client().createVendorMenuItem(payload),
+  createVendorStreamToken: () => client().createVendorStreamToken(),
+  loginAdmin: (loginId, password) => client().loginAdmin(loginId, password),
+  listVendorApplications: () => client().listVendorApplications(),
+  decideVendorApplication: (applicationId, decision) =>
+    client().decideVendorApplication(applicationId, decision),
+  logoutAdmin: () => client().logoutAdmin(),
   exploreMall: (filters) => client().exploreMall(filters),
   checkout: (payload) => client().checkout(payload),
   confirmPayment: (payload) => client().confirmPayment(payload),
@@ -48,6 +61,6 @@ export const apiClient: ReturnType<typeof createFoodCourtClient> = {
     client().updateOutletOrderStatus(outletOrderId, status),
   toggleOutletOpen: (outletId, isOpen) =>
     client().toggleOutletOpen(outletId, isOpen),
-  outletStreamUrl: (outletId) => client().outletStreamUrl(outletId),
+  outletStreamUrl: (outletId, token) => client().outletStreamUrl(outletId, token),
   orderStreamUrl: (orderId) => client().orderStreamUrl(orderId),
 };

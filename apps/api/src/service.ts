@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  type CreateMenuItemRequest,
   filterOutletsAndItems,
   type CheckoutRequest,
   type CheckoutResponse,
@@ -18,9 +19,13 @@ import {
   type PaymentMethod,
   type PaymentRecord,
   type PaymentStatus,
+  type VendorApplication,
+  type VendorApplicationRequest,
+  type VendorProfile,
 } from '@foodcourt/shared';
 import type { PaymentProvider } from './payments.js';
 import type { OrderEventHub } from './sse.js';
+import { hashPassword, issueSession, verifyPassword } from './auth.js';
 
 const TAX_RATE = 0.05;
 const PLATFORM_FEE_CENTS = 1500;
@@ -65,11 +70,13 @@ export class FoodCourtService {
 
   listMalls(): Mall[] {
     const rows = this.db
-      .prepare('SELECT id, name, city, floor_summary, open_hours, currency FROM malls ORDER BY name')
+      .prepare('SELECT id, name, city, pincode, address, floor_summary, open_hours, currency FROM malls ORDER BY name')
       .all() as Array<{
       id: string;
       name: string;
       city: string;
+      pincode: string;
+      address: string;
       floor_summary: string;
       open_hours: string;
       currency: string;
@@ -79,6 +86,8 @@ export class FoodCourtService {
       id: r.id,
       name: r.name,
       city: r.city,
+      pincode: r.pincode,
+      address: r.address,
       floorSummary: r.floor_summary,
       openHours: r.open_hours,
       currency: r.currency,
@@ -87,12 +96,14 @@ export class FoodCourtService {
 
   exploreMall(filters: ExploreFilters): ExploreResponse {
     const mallRow = this.db
-      .prepare('SELECT id, name, city, floor_summary, open_hours, currency FROM malls WHERE id = ?')
+      .prepare('SELECT id, name, city, pincode, address, floor_summary, open_hours, currency FROM malls WHERE id = ?')
       .get(filters.mallId) as
       | {
           id: string;
           name: string;
           city: string;
+          pincode: string;
+          address: string;
           floor_summary: string;
           open_hours: string;
           currency: string;
@@ -107,6 +118,8 @@ export class FoodCourtService {
       id: mallRow.id,
       name: mallRow.name,
       city: mallRow.city,
+      pincode: mallRow.pincode,
+      address: mallRow.address,
       floorSummary: mallRow.floor_summary,
       openHours: mallRow.open_hours,
       currency: mallRow.currency,
@@ -114,7 +127,7 @@ export class FoodCourtService {
 
     const outletRows = this.db
       .prepare(
-        `SELECT id, mall_id, name, slug, stall_code, tagline, cuisines_json,
+        `SELECT id, mall_id, name, address, slug, stall_code, tagline, cuisines_json,
                 rating, review_count, avg_prep_mins, is_open, banner_color, emoji
          FROM outlets WHERE mall_id = ? ORDER BY stall_code`,
       )
@@ -122,6 +135,7 @@ export class FoodCourtService {
       id: string;
       mall_id: string;
       name: string;
+      address: string;
       slug: string;
       stall_code: string;
       tagline: string;
@@ -138,6 +152,7 @@ export class FoodCourtService {
       id: o.id,
       mallId: o.mall_id,
       name: o.name,
+      address: o.address,
       slug: o.slug,
       stallCode: o.stall_code,
       tagline: o.tagline,
@@ -591,13 +606,20 @@ export class FoodCourtService {
     return this.queryOutletOrders('oo.outlet_id = ?', outletId);
   }
 
-  updateOutletOrderStatus(outletOrderId: string, nextStatus: OrderStatus): OutletOrderRecord {
+  updateOutletOrderStatus(
+    outletOrderId: string,
+    nextStatus: OrderStatus,
+    expectedOutletId?: string,
+  ): OutletOrderRecord {
     const existing = this.db
-      .prepare('SELECT id, status FROM outlet_orders WHERE id = ?')
-      .get(outletOrderId) as { id: string; status: OrderStatus } | undefined;
+      .prepare('SELECT id, status, outlet_id FROM outlet_orders WHERE id = ?')
+      .get(outletOrderId) as { id: string; status: OrderStatus; outlet_id: string } | undefined;
 
     if (!existing) {
       throw new ServiceError(404, 'Outlet order not found');
+    }
+    if (expectedOutletId && existing.outlet_id !== expectedOutletId) {
+      throw new ServiceError(403, 'This order does not belong to your outlet');
     }
 
     const allowed = ALLOWED_TRANSITIONS[existing.status] ?? [];
@@ -618,7 +640,14 @@ export class FoodCourtService {
     return updated;
   }
 
-  toggleOutletOpen(outletId: string, isOpen: boolean): { ok: boolean; isOpen: boolean } {
+  toggleOutletOpen(
+    outletId: string,
+    isOpen: boolean,
+    expectedOutletId?: string,
+  ): { ok: boolean; isOpen: boolean } {
+    if (expectedOutletId && outletId !== expectedOutletId) {
+      throw new ServiceError(403, 'This outlet does not belong to your account');
+    }
     const result = this.db
       .prepare('UPDATE outlets SET is_open = ? WHERE id = ?')
       .run(isOpen ? 1 : 0, outletId);
@@ -626,6 +655,432 @@ export class FoodCourtService {
       throw new ServiceError(404, 'Outlet not found');
     }
     return { ok: true, isOpen };
+  }
+
+  listFoodCourtsByPincode(pincode: string): Mall[] {
+    return this.listMalls().filter((mall) => mall.pincode === pincode);
+  }
+
+  createVendorApplication(input: VendorApplicationRequest): VendorApplication {
+    if (!input || typeof input !== 'object') {
+      throw new ServiceError(400, 'Application details are required');
+    }
+    const textFields = [
+      input.outletName,
+      input.outletAddress,
+      input.pincode,
+      input.city,
+      input.contactName,
+      input.email,
+      input.phone,
+      input.loginId,
+    ];
+    if (textFields.some((value) => typeof value !== 'string')) {
+      throw new ServiceError(400, 'Application fields must be text');
+    }
+    const outletName = input.outletName?.trim();
+    const outletAddress = input.outletAddress?.trim();
+    const pincode = input.pincode?.trim();
+    const city = input.city?.trim();
+    const loginId = input.loginId?.trim().toLowerCase();
+    const newFoodCourtName =
+      typeof input.newFoodCourtName === 'string' ? input.newFoodCourtName.trim() : '';
+    const newFoodCourtAddress =
+      typeof input.newFoodCourtAddress === 'string' ? input.newFoodCourtAddress.trim() : '';
+    if (!Array.isArray(input.cuisines) || input.cuisines.some((cuisine) => typeof cuisine !== 'string')) {
+      throw new ServiceError(400, 'Cuisines must be a list of names');
+    }
+    const cuisines = Array.isArray(input.cuisines)
+      ? [...new Set(input.cuisines.map((cuisine) => cuisine.trim()).filter(Boolean))]
+      : [];
+
+    if (!outletName || !outletAddress || !city || !/^\d{6}$/.test(pincode ?? '')) {
+      throw new ServiceError(400, 'Outlet name, address, city, and a valid 6-digit pincode are required');
+    }
+    if (!/^[a-z0-9._-]{4,32}$/.test(loginId ?? '')) {
+      throw new ServiceError(400, 'Login ID must be 4–32 characters using letters, numbers, dot, underscore, or hyphen');
+    }
+    if (typeof input.password !== 'string' || input.password.length < 10 || input.password.length > 128) {
+      throw new ServiceError(400, 'Password must be between 10 and 128 characters');
+    }
+    if (!input.contactName?.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email ?? '') ||
+        !/^\+?[0-9\s()-]{8,18}$/.test(input.phone ?? '')) {
+      throw new ServiceError(400, 'Contact name, valid email, and mobile number are required');
+    }
+    if (cuisines.length === 0 || cuisines.length > 12 || cuisines.some((cuisine) => cuisine.length > 40)) {
+      throw new ServiceError(400, 'Add 1–12 cuisines (up to 40 characters each)');
+    }
+
+    let mallId: string | null = null;
+    if (input.mallId) {
+      const mall = this.db
+        .prepare('SELECT id FROM malls WHERE id = ? AND pincode = ?')
+        .get(input.mallId, pincode) as { id: string } | undefined;
+      if (!mall) {
+        throw new ServiceError(400, 'Selected food court is not available for this pincode');
+      }
+      mallId = mall.id;
+    } else if (!newFoodCourtName || !newFoodCourtAddress) {
+      throw new ServiceError(400, 'Select a food court or provide the new food court name and address');
+    }
+
+    const existing = this.db
+      .prepare(
+        `SELECT login_id FROM vendor_accounts WHERE login_id = ? COLLATE NOCASE
+         UNION ALL
+         SELECT login_id FROM vendor_applications WHERE login_id = ? COLLATE NOCASE LIMIT 1`,
+      )
+      .get(loginId, loginId);
+    if (existing) throw new ServiceError(409, 'That login ID is already in use');
+
+    const { hash, salt } = hashPassword(input.password);
+    const id = `application_${crypto.randomBytes(8).toString('hex')}`;
+    this.db.prepare(
+      `INSERT INTO vendor_applications (
+        id, outlet_name, outlet_address, pincode, city, mall_id,
+        new_food_court_name, new_food_court_address, cuisines_json,
+        contact_name, email, phone, login_id, password_hash, password_salt,
+        status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)`,
+    ).run(
+      id,
+      outletName,
+      outletAddress,
+      pincode,
+      city,
+      mallId,
+      newFoodCourtName || null,
+      newFoodCourtAddress || null,
+      JSON.stringify(cuisines),
+      input.contactName.trim(),
+      input.email.trim().toLowerCase(),
+      input.phone.trim(),
+      loginId,
+      hash,
+      salt,
+      new Date().toISOString(),
+    );
+    return this.getVendorApplication(id);
+  }
+
+  loginVendor(loginId: string, password: string): {
+    token: string;
+    profile: VendorProfile;
+  } {
+    const normalizedLoginId =
+      typeof loginId === 'string' ? loginId.trim().toLowerCase() : '';
+    if (!normalizedLoginId || typeof password !== 'string' || password.length === 0) {
+      throw new ServiceError(400, 'Login ID and password are required');
+    }
+    const account = this.db
+      .prepare(
+        `SELECT login_id, outlet_id, password_hash, password_salt
+         FROM vendor_accounts WHERE login_id = ? COLLATE NOCASE`,
+      )
+      .get(normalizedLoginId) as
+      | { login_id: string; outlet_id: string; password_hash: string; password_salt: string }
+      | undefined;
+    if (!account) {
+      const application = this.db.prepare(
+        `SELECT password_hash, password_salt, status FROM vendor_applications
+         WHERE login_id = ? COLLATE NOCASE`,
+      ).get(normalizedLoginId) as
+        | { password_hash: string; password_salt: string; status: VendorApplication['status'] }
+        | undefined;
+      if (application && verifyPassword(password, application.password_hash, application.password_salt)) {
+        if (application.status === 'PENDING') {
+          throw new ServiceError(403, 'Your outlet application is pending admin approval');
+        }
+        if (application.status === 'REJECTED') {
+          throw new ServiceError(403, 'Your outlet application was not approved');
+        }
+      }
+      throw new ServiceError(401, 'Invalid login ID or password');
+    }
+    if (!verifyPassword(password, account.password_hash, account.password_salt)) {
+      throw new ServiceError(401, 'Invalid login ID or password');
+    }
+    const token = issueSession(this.db, 'VENDOR', account.outlet_id);
+    return { token, profile: this.getVendorProfile(account.outlet_id, account.login_id) };
+  }
+
+  getVendorProfile(outletId: string, loginId: string): VendorProfile {
+    const row = this.db
+      .prepare(
+        `SELECT o.id, o.mall_id, o.name, o.address, o.slug, o.stall_code,
+                o.tagline, o.cuisines_json, o.rating, o.review_count,
+                o.avg_prep_mins, o.is_open, o.banner_color, o.emoji,
+                m.name AS mall_name, m.city, m.pincode, m.address AS mall_address,
+                m.floor_summary, m.open_hours, m.currency
+         FROM outlets o JOIN malls m ON m.id = o.mall_id WHERE o.id = ?`,
+      )
+      .get(outletId) as
+      | {
+          id: string; mall_id: string; name: string; address: string; slug: string;
+          stall_code: string; tagline: string; cuisines_json: string; rating: number;
+          review_count: number; avg_prep_mins: number; is_open: number;
+          banner_color: string; emoji: string; mall_name: string; city: string;
+          pincode: string; mall_address: string; floor_summary: string;
+          open_hours: string; currency: string;
+        }
+      | undefined;
+    if (!row) throw new ServiceError(404, 'Vendor outlet not found');
+    const menuItems = this.db
+      .prepare(
+        `SELECT id, outlet_id, name, description, category, cuisine, dietary_type,
+                price_cents, prep_mins, is_bestseller, is_available
+         FROM menu_items WHERE outlet_id = ? ORDER BY name`,
+      )
+      .all(outletId) as Array<{
+      id: string; outlet_id: string; name: string; description: string;
+      category: string; cuisine: string; dietary_type: DietaryType;
+      price_cents: number; prep_mins: number; is_bestseller: number; is_available: number;
+    }>;
+    return {
+      loginId,
+      outlet: {
+        id: row.id,
+        mallId: row.mall_id,
+        name: row.name,
+        address: row.address,
+        slug: row.slug,
+        stallCode: row.stall_code,
+        tagline: row.tagline,
+        cuisines: JSON.parse(row.cuisines_json) as string[],
+        rating: row.rating,
+        reviewCount: row.review_count,
+        avgPrepMins: row.avg_prep_mins,
+        isOpen: Boolean(row.is_open),
+        bannerColor: row.banner_color,
+        emoji: row.emoji,
+      },
+      mall: {
+        id: row.mall_id,
+        name: row.mall_name,
+        city: row.city,
+        pincode: row.pincode,
+        address: row.mall_address,
+        floorSummary: row.floor_summary,
+        openHours: row.open_hours,
+        currency: row.currency,
+      },
+      menuItems: menuItems.map((item) => ({
+        id: item.id,
+        outletId: item.outlet_id,
+        name: item.name,
+        description: item.description,
+        category: item.category,
+        cuisine: item.cuisine,
+        dietaryType: item.dietary_type,
+        priceCents: item.price_cents,
+        prepMins: item.prep_mins,
+        isBestseller: Boolean(item.is_bestseller),
+        isAvailable: Boolean(item.is_available),
+      })),
+    };
+  }
+
+  createVendorMenuItem(outletId: string, item: CreateMenuItemRequest): MenuItem {
+    if (!item || typeof item !== 'object') {
+      throw new ServiceError(400, 'Dish details are required');
+    }
+    if ([item.name, item.description ?? '', item.category, item.cuisine]
+      .some((value) => typeof value !== 'string')) {
+      throw new ServiceError(400, 'Dish fields must be text');
+    }
+    const name = item.name?.trim();
+    const category = item.category?.trim();
+    const cuisine = item.cuisine?.trim();
+    if (!name || name.length > 80 || !category || category.length > 50 ||
+        !cuisine || cuisine.length > 40 || !Number.isInteger(item.priceCents) ||
+        item.priceCents < 1 || !Number.isInteger(item.prepMins) ||
+        item.prepMins < 1 || item.prepMins > 240 ||
+        !['VEG', 'NON_VEG', 'VEGAN'].includes(item.dietaryType)) {
+      throw new ServiceError(400, 'Provide a valid dish name, category, cuisine, dietary type, price, and prep time');
+    }
+    const outlet = this.db
+      .prepare('SELECT cuisines_json FROM outlets WHERE id = ?')
+      .get(outletId) as { cuisines_json: string } | undefined;
+    if (!outlet) throw new ServiceError(404, 'Outlet not found');
+    const cuisines = JSON.parse(outlet.cuisines_json) as string[];
+    if (!cuisines.some((existing) => existing.toLowerCase() === cuisine.toLowerCase())) {
+      cuisines.push(cuisine);
+      this.db.prepare('UPDATE outlets SET cuisines_json = ? WHERE id = ?')
+        .run(JSON.stringify(cuisines), outletId);
+    }
+    const id = `item_${crypto.randomBytes(8).toString('hex')}`;
+    const description = item.description?.trim() ?? '';
+    this.db.prepare(
+      `INSERT INTO menu_items (
+        id, outlet_id, name, description, category, cuisine, dietary_type,
+        price_cents, prep_mins, is_bestseller, is_available
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1)`,
+    ).run(id, outletId, name, description, category, cuisine, item.dietaryType, item.priceCents, item.prepMins);
+    return {
+      id,
+      outletId,
+      name,
+      description,
+      category,
+      cuisine,
+      dietaryType: item.dietaryType,
+      priceCents: item.priceCents,
+      prepMins: item.prepMins,
+      isBestseller: false,
+      isAvailable: true,
+    };
+  }
+
+  createVendorStreamToken(outletId: string): string {
+    this.db.prepare('DELETE FROM vendor_stream_tokens WHERE expires_at <= ?')
+      .run(new Date().toISOString());
+    const token = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    this.db.prepare(
+      'INSERT INTO vendor_stream_tokens (token_hash, outlet_id, expires_at) VALUES (?, ?, ?)',
+    ).run(tokenHash, outletId, expiresAt);
+    return token;
+  }
+
+  isVendorStreamTokenValid(outletId: string, token: string): boolean {
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const row = this.db.prepare(
+      `SELECT 1 FROM vendor_stream_tokens
+       WHERE token_hash = ? AND outlet_id = ? AND expires_at > ?`,
+    ).get(tokenHash, outletId, new Date().toISOString());
+    return Boolean(row);
+  }
+
+  listVendorApplications(): VendorApplication[] {
+    const rows = this.db.prepare(
+      `SELECT a.id, a.outlet_name, a.outlet_address, a.pincode, a.city, a.mall_id,
+              m.name AS food_court_name, a.new_food_court_name, a.new_food_court_address,
+              a.cuisines_json, a.contact_name, a.email, a.phone, a.login_id,
+              a.status, a.created_at
+       FROM vendor_applications a LEFT JOIN malls m ON m.id = a.mall_id
+       ORDER BY CASE a.status WHEN 'PENDING' THEN 0 ELSE 1 END, a.created_at DESC`,
+    ).all() as Array<{
+      id: string; outlet_name: string; outlet_address: string; pincode: string;
+      city: string; mall_id: string | null; food_court_name: string | null;
+      new_food_court_name: string | null; new_food_court_address: string | null;
+      cuisines_json: string; contact_name: string; email: string; phone: string;
+      login_id: string; status: VendorApplication['status']; created_at: string;
+    }>;
+    return rows.map((row) => ({
+      id: row.id,
+      outletName: row.outlet_name,
+      outletAddress: row.outlet_address,
+      pincode: row.pincode,
+      city: row.city,
+      mallId: row.mall_id,
+      foodCourtName: row.food_court_name,
+      newFoodCourtName: row.new_food_court_name,
+      newFoodCourtAddress: row.new_food_court_address,
+      cuisines: JSON.parse(row.cuisines_json) as string[],
+      contactName: row.contact_name,
+      email: row.email,
+      phone: row.phone,
+      loginId: row.login_id,
+      status: row.status,
+      createdAt: row.created_at,
+    }));
+  }
+
+  decideVendorApplication(applicationId: string, decision: 'APPROVED' | 'REJECTED'): VendorApplication {
+    const application = this.db.prepare(
+      `SELECT id, outlet_name, outlet_address, pincode, city, mall_id,
+              new_food_court_name, new_food_court_address, cuisines_json,
+              login_id, password_hash, password_salt, status
+       FROM vendor_applications WHERE id = ?`,
+    ).get(applicationId) as
+      | {
+          id: string; outlet_name: string; outlet_address: string; pincode: string;
+          city: string; mall_id: string | null; new_food_court_name: string | null;
+          new_food_court_address: string | null; cuisines_json: string;
+          login_id: string; password_hash: string; password_salt: string;
+          status: VendorApplication['status'];
+        }
+      | undefined;
+    if (!application) throw new ServiceError(404, 'Application not found');
+    if (application.status !== 'PENDING') {
+      throw new ServiceError(409, 'This application has already been reviewed');
+    }
+    const now = new Date().toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (decision === 'APPROVED') {
+        let mallId = application.mall_id;
+        if (mallId) {
+          const mallExists = this.db.prepare(
+            'SELECT id FROM malls WHERE id = ? AND pincode = ?',
+          ).get(mallId, application.pincode);
+          if (!mallExists) throw new ServiceError(409, 'Selected food court no longer exists');
+        } else {
+          mallId = `mall_${crypto.randomBytes(8).toString('hex')}`;
+          const address = application.new_food_court_address ?? '';
+          this.db.prepare(
+            `INSERT INTO malls (
+              id, name, city, pincode, address, floor_summary, open_hours, currency
+            ) VALUES (?, ?, ?, ?, ?, ?, '10:00 AM – 11:00 PM', 'INR')`,
+          ).run(
+            mallId,
+            application.new_food_court_name,
+            application.city,
+            application.pincode,
+            address,
+            address,
+          );
+        }
+        const outletId = `out_${crypto.randomBytes(8).toString('hex')}`;
+        const suffix = outletId.slice(-6).toUpperCase();
+        const slug = application.outlet_name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+        this.db.prepare(
+          `INSERT INTO outlets (
+            id, mall_id, name, address, slug, stall_code, tagline, cuisines_json,
+            rating, review_count, avg_prep_mins, is_open, banner_color, emoji
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 15, 0, '#EA580C', '🍽️')`,
+        ).run(
+          outletId,
+          mallId,
+          application.outlet_name,
+          application.outlet_address,
+          `${slug}-${suffix.toLowerCase()}`,
+          `SH-${suffix}`,
+          'New ShopHop outlet',
+          application.cuisines_json,
+        );
+        this.db.prepare(
+          'INSERT INTO token_counters (outlet_id, next_seq) VALUES (?, 101)',
+        ).run(outletId);
+        this.db.prepare(
+          `INSERT INTO vendor_accounts (login_id, outlet_id, password_hash, password_salt, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        ).run(application.login_id, outletId, application.password_hash, application.password_salt, now);
+        this.db.prepare(
+          `UPDATE vendor_applications
+           SET status = ?, mall_id = ?, reviewed_at = ?, password_hash = '', password_salt = ''
+           WHERE id = ?`,
+        ).run(decision, mallId, now, applicationId);
+      } else {
+        this.db.prepare(
+          `UPDATE vendor_applications
+           SET status = ?, reviewed_at = ?, password_hash = '', password_salt = ''
+           WHERE id = ?`,
+        ).run(decision, now, applicationId);
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    return this.getVendorApplication(applicationId);
+  }
+
+  private getVendorApplication(applicationId: string): VendorApplication {
+    const application = this.listVendorApplications().find((entry) => entry.id === applicationId);
+    if (!application) throw new ServiceError(404, 'Application not found');
+    return application;
   }
 
   private getOutletOrderById(outletOrderId: string): OutletOrderRecord | undefined {

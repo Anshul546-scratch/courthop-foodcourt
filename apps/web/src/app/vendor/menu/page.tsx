@@ -1,0 +1,140 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import type { FormEvent } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { ArrowLeft, Plus, Utensils } from 'lucide-react';
+import type { CreateMenuItemRequest, DietaryType, MenuItem, VendorProfile } from '@foodcourt/shared';
+import { formatMoney } from '@foodcourt/shared';
+import { apiClient } from '@/lib/client';
+import { getVendorSession } from '@/lib/vendor-session';
+
+export default function VendorMenuPage() {
+  const router = useRouter();
+  const [checked, setChecked] = useState(false);
+  const [profile, setProfile] = useState<VendorProfile | null>(null);
+  const [items, setItems] = useState<MenuItem[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState('');
+  const [cuisine, setCuisine] = useState('');
+  const [dietaryType, setDietaryType] = useState<DietaryType>('VEG');
+  const [price, setPrice] = useState('');
+  const [prepMins, setPrepMins] = useState('10');
+
+  useEffect(() => {
+    if (!getVendorSession()) {
+      router.replace('/vendor/login');
+      return;
+    }
+    setChecked(true);
+    apiClient.getVendorProfile()
+      .then(({ profile: result }) => {
+        setProfile(result);
+        setItems(result.menuItems);
+      })
+      .catch((err) => setError(err instanceof Error ? err.message : 'Unable to load menu'));
+  }, [router]);
+
+  async function addItem(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    setSuccess(null);
+    setBusy(true);
+    const payload: CreateMenuItemRequest = {
+      name,
+      description,
+      category,
+      cuisine,
+      dietaryType,
+      priceCents: Math.round(Number(price) * 100),
+      prepMins: Number(prepMins),
+    };
+    try {
+      const { menuItem } = await apiClient.createVendorMenuItem(payload);
+      setItems((current) => [...current, menuItem].sort((a, b) => a.name.localeCompare(b.name)));
+      setProfile((current) => current ? {
+        ...current,
+        outlet: {
+          ...current.outlet,
+          cuisines: current.outlet.cuisines.some((entry) => entry.toLowerCase() === cuisine.trim().toLowerCase())
+            ? current.outlet.cuisines
+            : [...current.outlet.cuisines, cuisine.trim()],
+        },
+      } : current);
+      setName('');
+      setDescription('');
+      setCategory('');
+      setCuisine('');
+      setPrice('');
+      setPrepMins('10');
+      setSuccess('Dish added to your menu and made available to customers.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to add dish');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!checked) return <main className="grid min-h-screen place-items-center text-sm text-slate-500">Opening menu…</main>;
+
+  const field = 'mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-3 text-sm text-slate-950 outline-none focus:border-orange-500 focus:ring-4 focus:ring-orange-100';
+  return (
+    <main className="min-h-screen bg-slate-100">
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-5 py-4">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[0.16em] text-orange-700">Vendor menu</p>
+            <h1 className="mt-1 text-xl font-black text-slate-950">{profile?.outlet.name ?? 'Manage menu'}</h1>
+          </div>
+          <Link href="/vendor" className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50"><ArrowLeft className="h-4 w-4" /> Dashboard</Link>
+        </div>
+      </header>
+
+      <div className="mx-auto grid max-w-6xl gap-5 px-4 py-7 sm:px-6 lg:grid-cols-[1fr_0.9fr]">
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+          <h2 className="text-lg font-black text-slate-950">Add a dish</h2>
+          <p className="mt-1 text-sm text-slate-500">Set the customer-facing description, cuisine, dietary type, price, and preparation time.</p>
+          <form onSubmit={addItem} className="mt-5 space-y-4">
+            <label className="block text-sm font-semibold text-slate-700">Dish name<input className={field} value={name} onChange={(e) => setName(e.target.value)} required maxLength={80} /></label>
+            <label className="block text-sm font-semibold text-slate-700">Description<textarea className={field} value={description} onChange={(e) => setDescription(e.target.value)} rows={3} maxLength={300} /></label>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block text-sm font-semibold text-slate-700">Menu category<input className={field} value={category} onChange={(e) => setCategory(e.target.value)} required maxLength={50} placeholder="Mains, sides, drinks…" /></label>
+              <label className="block text-sm font-semibold text-slate-700">Cuisine<input className={field} value={cuisine} onChange={(e) => setCuisine(e.target.value)} required maxLength={40} placeholder="e.g. South Indian" /></label>
+              <label className="block text-sm font-semibold text-slate-700">Dietary type<select className={field} value={dietaryType} onChange={(e) => setDietaryType(e.target.value as DietaryType)}><option value="VEG">Vegetarian</option><option value="NON_VEG">Non-vegetarian</option><option value="VEGAN">Vegan</option></select></label>
+              <label className="block text-sm font-semibold text-slate-700">Price (₹)<input className={field} type="number" min="0.01" step="0.01" value={price} onChange={(e) => setPrice(e.target.value)} required /></label>
+              <label className="block text-sm font-semibold text-slate-700">Prep time (minutes)<input className={field} type="number" min="1" max="240" step="1" value={prepMins} onChange={(e) => setPrepMins(e.target.value)} required /></label>
+            </div>
+            {error && <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2.5 text-sm text-rose-700">{error}</p>}
+            {success && <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2.5 text-sm text-emerald-700">{success}</p>}
+            <button type="submit" disabled={busy} className="inline-flex items-center gap-2 rounded-xl bg-orange-600 px-4 py-3 text-sm font-bold text-white hover:bg-orange-700 disabled:opacity-60"><Plus className="h-4 w-4" />{busy ? 'Adding…' : 'Add dish'}</button>
+          </form>
+        </section>
+
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+          <div className="flex items-center justify-between gap-3">
+            <div><h2 className="text-lg font-black text-slate-950">Your menu</h2><p className="mt-1 text-sm text-slate-500">{items.length} {items.length === 1 ? 'dish' : 'dishes'} · customers see available items when you go live</p></div>
+            <Utensils className="h-5 w-5 text-orange-600" />
+          </div>
+          <div className="mt-5 space-y-3">
+            {items.length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 p-7 text-center text-sm text-slate-500">No dishes yet. Add your first menu item.</p> : items.map((item) => (
+              <article key={item.id} className="rounded-xl border border-slate-200 p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div><h3 className="font-bold text-slate-900">{item.name}</h3><p className="mt-1 text-xs text-slate-500">{item.category} · {item.cuisine} · {item.dietaryType.replace('_', ' ')}</p></div>
+                  <span className="shrink-0 font-bold text-slate-900">{formatMoney(item.priceCents)}</span>
+                </div>
+                {item.description && <p className="mt-2 text-sm leading-5 text-slate-600">{item.description}</p>}
+                <p className="mt-2 text-xs text-slate-400">{item.prepMins} min prep · {item.isAvailable ? 'Available' : 'Unavailable'}</p>
+              </article>
+            ))}
+          </div>
+          {profile && <p className="mt-5 border-t border-slate-100 pt-4 text-xs leading-5 text-slate-500">Cuisines on your outlet: {profile.outlet.cuisines.join(', ')}</p>}
+        </section>
+      </div>
+    </main>
+  );
+}

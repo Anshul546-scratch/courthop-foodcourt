@@ -22,7 +22,8 @@ A full-stack monorepo enabling mall visitors to explore food court outlets with 
    ```
 3. Open:
    - Customer Web Storefront: `http://localhost:3000`
-   - Vendor sign-in: `http://localhost:3000/vendor/login` (demo code: `123456`; authentication is simulated)
+   - Vendor sign-in / application: `http://localhost:3000/vendor/login` and `/vendor/apply`
+   - Admin application approvals: `http://localhost:3000/admin/login`
    - Vendor dashboard / order book: `http://localhost:3000/vendor`
 4. Run the Expo mobile app:
    ```powershell
@@ -38,4 +39,13 @@ This repository includes a `render.yaml` Blueprint and `.node-version` (`22.16.0
 3. Connect your GitHub repository — Render reads `render.yaml` and provisions both services automatically:
    - `foodcourt-api` (`apps/api`, Node 22.16.0, health check `/health`)
    - `foodcourt-web` (`apps/web`, automatically wired to `foodcourt-api` via `API_HOST`)
-4. Once both services finish deploying, open your `foodcourt-web` URL (`https://foodcourt-web.onrender.com`) and `/vendor` for the live Outlet Order Book.
+4. Once both services finish deploying, open your `foodcourt-web` URL for the storefront and `/vendor/login` for approved vendor accounts.
+
+## Vendor onboarding test
+
+1. A vendor applies at `/vendor/apply` with an outlet login ID and password, outlet address, pincode, cuisines, and contact details.
+2. Available food courts are listed by pincode. If none match, the vendor can request a new food court as part of the application.
+3. Configure `SHOPHOP_ADMIN_LOGIN_ID` and `SHOPHOP_ADMIN_PASSWORD` in the API service's Render environment, then sign in at `/admin/login` to approve or reject applications.
+4. Approval creates the outlet and activates its vendor login. The vendor can then add menu items and prices at `/vendor/menu`; the outlet remains closed until it goes live.
+
+Passwords are stored as salted hashes and vendor/admin API sessions expire after 12 hours. The admin credentials must be set outside source control. This test setup uses local SQLite on Render's ephemeral filesystem; applications and outlets may be lost when the service restarts or redeploys. Configure a persistent disk or managed database before relying on this data.

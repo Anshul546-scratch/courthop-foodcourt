@@ -17,6 +17,8 @@ export function initDatabase(dbPath: string): DatabaseSync {
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
       city TEXT NOT NULL,
+      pincode TEXT NOT NULL DEFAULT '',
+      address TEXT NOT NULL DEFAULT '',
       floor_summary TEXT NOT NULL,
       open_hours TEXT NOT NULL,
       currency TEXT NOT NULL DEFAULT 'INR'
@@ -26,6 +28,7 @@ export function initDatabase(dbPath: string): DatabaseSync {
       id TEXT PRIMARY KEY,
       mall_id TEXT NOT NULL REFERENCES malls(id),
       name TEXT NOT NULL,
+      address TEXT NOT NULL DEFAULT '',
       slug TEXT NOT NULL,
       stall_code TEXT NOT NULL,
       tagline TEXT NOT NULL,
@@ -103,10 +106,70 @@ export function initDatabase(dbPath: string): DatabaseSync {
       outlet_id TEXT PRIMARY KEY REFERENCES outlets(id),
       next_seq INTEGER NOT NULL DEFAULT 101
     );
+
+    CREATE TABLE IF NOT EXISTS vendor_applications (
+      id TEXT PRIMARY KEY,
+      outlet_name TEXT NOT NULL,
+      outlet_address TEXT NOT NULL,
+      pincode TEXT NOT NULL,
+      city TEXT NOT NULL,
+      mall_id TEXT REFERENCES malls(id),
+      new_food_court_name TEXT,
+      new_food_court_address TEXT,
+      cuisines_json TEXT NOT NULL,
+      contact_name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      login_id TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      password_hash TEXT NOT NULL,
+      password_salt TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'PENDING',
+      created_at TEXT NOT NULL,
+      reviewed_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS vendor_accounts (
+      login_id TEXT PRIMARY KEY COLLATE NOCASE,
+      outlet_id TEXT NOT NULL UNIQUE REFERENCES outlets(id),
+      password_hash TEXT NOT NULL,
+      password_salt TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS auth_sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_type TEXT NOT NULL,
+      subject_id TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS vendor_stream_tokens (
+      token_hash TEXT PRIMARY KEY,
+      outlet_id TEXT NOT NULL REFERENCES outlets(id),
+      expires_at TEXT NOT NULL
+    );
   `);
 
+  ensureColumn(db, 'malls', 'pincode', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'malls', 'address', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'outlets', 'address', "TEXT NOT NULL DEFAULT ''");
+  db.prepare(
+    `UPDATE malls SET pincode = '560066', address = 'Level 3, Central Atrium'
+     WHERE id = 'mall-orion' AND pincode = ''`,
+  ).run();
+  db.prepare(
+    `UPDATE malls SET pincode = '400001', address = 'Level 4, Harbour Terrace'
+     WHERE id = 'mall-skyline' AND pincode = ''`,
+  ).run();
   seedIfEmpty(db);
   return db;
+}
+
+function ensureColumn(db: DatabaseSync, table: string, column: string, definition: string) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!columns.some((entry) => entry.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
 }
 
 function seedIfEmpty(db: DatabaseSync) {
@@ -114,13 +177,13 @@ function seedIfEmpty(db: DatabaseSync) {
   if (row.count > 0) return;
 
   const insertMall = db.prepare(
-    'INSERT INTO malls (id, name, city, floor_summary, open_hours, currency) VALUES (?, ?, ?, ?, ?, ?)',
+    'INSERT INTO malls (id, name, city, pincode, address, floor_summary, open_hours, currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   );
   const insertOutlet = db.prepare(
     `INSERT INTO outlets (
-      id, mall_id, name, slug, stall_code, tagline, cuisines_json,
+      id, mall_id, name, address, slug, stall_code, tagline, cuisines_json,
       rating, review_count, avg_prep_mins, is_open, banner_color, emoji
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const insertMenuItem = db.prepare(
     `INSERT INTO menu_items (
@@ -139,6 +202,8 @@ function seedIfEmpty(db: DatabaseSync) {
       'mall-orion',
       'Orion Central Food Court',
       'Bengaluru',
+      '560066',
+      'Level 3, Central Atrium',
       'Level 3 · Central Atrium (18 Stalls)',
       '10:00 AM – 11:00 PM',
       'INR',
@@ -147,6 +212,8 @@ function seedIfEmpty(db: DatabaseSync) {
       'mall-skyline',
       'Skyline Galleria Dining Deck',
       'Mumbai',
+      '400001',
+      'Level 4, Harbour Terrace',
       'Level 4 · Harbour Terrace (12 Stalls)',
       '11:00 AM – 11:30 PM',
       'INR',
@@ -615,6 +682,7 @@ function seedIfEmpty(db: DatabaseSync) {
         o.id,
         o.mallId,
         o.name,
+        '',
         o.slug,
         o.stallCode,
         o.tagline,

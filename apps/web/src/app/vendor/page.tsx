@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   BellRing,
@@ -8,6 +9,7 @@ import {
   ChefHat,
   Clock,
   LogOut,
+  Menu as MenuIcon,
   Power,
   Radio,
   RefreshCw,
@@ -19,11 +21,10 @@ import {
 } from 'lucide-react';
 import {
   formatMoney,
-  type Mall,
   type OrderStatus,
   type OrderStreamEvent,
-  type Outlet,
   type OutletOrderRecord,
+  type VendorProfile,
 } from '@foodcourt/shared';
 import { Navbar } from '@/components/Navbar';
 import { StatusPill } from '@/components/StatusPill';
@@ -35,20 +36,20 @@ import {
 
 export default function VendorOrderBookPage() {
   const router = useRouter();
-  const [vendorContact, setVendorContact] = useState<string | null>(null);
+  const [vendorToken, setVendorToken] = useState<string | null>(null);
   const [sessionChecked, setSessionChecked] = useState(false);
 
   useEffect(() => {
-    const contact = getVendorSession();
-    if (!contact) {
+    const token = getVendorSession();
+    if (!token) {
       router.replace('/vendor/login');
       return;
     }
-    setVendorContact(contact);
+    setVendorToken(token);
     setSessionChecked(true);
   }, [router]);
 
-  if (!sessionChecked || !vendorContact) {
+  if (!sessionChecked || !vendorToken) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-slate-100 text-sm font-medium text-slate-500">
         Opening vendor dashboard…
@@ -58,26 +59,24 @@ export default function VendorOrderBookPage() {
 
   return (
     <VendorDashboard
-      vendorContact={vendorContact}
-      onSignOut={() => {
-        clearVendorSession();
-        router.replace('/vendor/login');
+      onSignOut={async () => {
+        try {
+          await apiClient.logoutVendor();
+        } finally {
+          clearVendorSession();
+          router.replace('/vendor/login');
+        }
       }}
     />
   );
 }
 
 function VendorDashboard({
-  vendorContact,
   onSignOut,
 }: {
-  vendorContact: string;
   onSignOut: () => void;
 }) {
-  const [malls, setMalls] = useState<Mall[]>([]);
-  const [selectedMallId, setSelectedMallId] = useState<string>('mall-orion');
-  const [outlets, setOutlets] = useState<Outlet[]>([]);
-  const [selectedOutletId, setSelectedOutletId] = useState<string>('out-spice-route');
+  const [profile, setProfile] = useState<VendorProfile | null>(null);
   const [orders, setOrders] = useState<OutletOrderRecord[]>([]);
   const [streamConnected, setStreamConnected] = useState(false);
   const [lastAlertToken, setLastAlertToken] = useState<string | null>(null);
@@ -85,51 +84,22 @@ function VendorDashboard({
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
 
-  // Load malls
   useEffect(() => {
     apiClient
-      .listMalls()
-      .then((res) => {
-        setMalls(res.malls);
-        if (res.malls.length > 0 && !res.malls.some((m) => m.id === selectedMallId)) {
-          setSelectedMallId(res.malls[0].id);
-        }
-      })
+      .getVendorProfile()
+      .then(({ profile: result }) => setProfile(result))
       .catch((err) =>
-        setError(err instanceof Error ? err.message : 'Failed to load malls'),
+        setError(err instanceof Error ? err.message : 'Failed to load outlet profile'),
       );
-  }, [selectedMallId]);
-
-  // Load outlets for selected mall
-  useEffect(() => {
-    if (!selectedMallId) return;
-    apiClient
-      .exploreMall({
-        mallId: selectedMallId,
-        cuisines: [],
-        outletIds: [],
-        dietary: [],
-      })
-      .then((res) => {
-        setOutlets(res.outlets);
-        if (
-          res.outlets.length > 0 &&
-          !res.outlets.some((o) => o.id === selectedOutletId)
-        ) {
-          setSelectedOutletId(res.outlets[0].id);
-        }
-      })
-      .catch((err) =>
-        setError(err instanceof Error ? err.message : 'Failed to load outlets'),
-      );
-  }, [selectedMallId, selectedOutletId]);
+  }, []);
 
   // Load order book & subscribe to live SSE stream for selected outlet
   useEffect(() => {
-    if (!selectedOutletId) return;
+    const outletId = profile?.outlet.id;
+    if (!outletId) return;
     let active = true;
     apiClient
-      .getOutletOrderBook(selectedOutletId)
+      .getOutletOrderBook(outletId)
       .then((res) => {
         if (active) {
           setOrders(res.orders);
@@ -144,41 +114,44 @@ function VendorDashboard({
         }
       });
 
-    const source = new EventSource(apiClient.outletStreamUrl(selectedOutletId));
-    source.onopen = () => setStreamConnected(true);
-    source.onerror = () => setStreamConnected(false);
-    source.onmessage = (evt) => {
-      try {
-        const event = JSON.parse(evt.data) as OrderStreamEvent;
-        if (event.type === 'connected') {
-          setStreamConnected(true);
-          return;
-        }
-        if (event.type === 'order.created') {
-          const incoming = event.outletOrder;
-          setLastAlertToken(incoming.pickupToken);
-          setOrders((prev) => {
-            if (prev.some((o) => o.id === incoming.id)) return prev;
-            return [incoming, ...prev];
-          });
-        } else if (event.type === 'order.updated') {
-          const updated = event.outletOrder;
-          setOrders((prev) =>
-            prev.map((o) => (o.id === updated.id ? updated : o)),
-          );
-        }
-      } catch {
-        // Ignore malformed SSE event
-      }
-    };
+    let source: EventSource | undefined;
+    apiClient.createVendorStreamToken()
+      .then(({ token }) => {
+        if (!active) return;
+        source = new EventSource(apiClient.outletStreamUrl(outletId, token));
+        source.onopen = () => setStreamConnected(true);
+        source.onerror = () => setStreamConnected(false);
+        source.onmessage = (evt) => {
+          try {
+            const event = JSON.parse(evt.data) as OrderStreamEvent;
+            if (event.type === 'connected') {
+              setStreamConnected(true);
+              return;
+            }
+            if (event.type === 'order.created') {
+              const incoming = event.outletOrder;
+              setLastAlertToken(incoming.pickupToken);
+              setOrders((prev) => prev.some((o) => o.id === incoming.id) ? prev : [incoming, ...prev]);
+            } else if (event.type === 'order.updated') {
+              const updated = event.outletOrder;
+              setOrders((prev) => prev.map((o) => o.id === updated.id ? updated : o));
+            }
+          } catch {
+            setError('Received an unreadable live order update');
+          }
+        };
+      })
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : 'Unable to start live order updates');
+      });
 
     return () => {
       active = false;
-      source.close();
+      source?.close();
     };
-  }, [selectedOutletId]);
+  }, [profile?.outlet.id]);
 
-  const currentOutlet = outlets.find((o) => o.id === selectedOutletId);
+  const currentOutlet = profile?.outlet;
 
   async function handleStatusUpdate(outletOrderId: string, status: OrderStatus) {
     setBusyId(outletOrderId);
@@ -202,9 +175,10 @@ function VendorDashboard({
     const nextOpen = !currentOutlet.isOpen;
     try {
       await apiClient.toggleOutletOpen(currentOutlet.id, nextOpen);
-      setOutlets((prev) =>
-        prev.map((o) => (o.id === currentOutlet.id ? { ...o, isOpen: nextOpen } : o)),
-      );
+      setProfile((prev) => prev ? {
+        ...prev,
+        outlet: { ...prev.outlet, isOpen: nextOpen },
+      } : prev);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to toggle status');
     }
@@ -272,39 +246,14 @@ function VendorDashboard({
                 </span>
               </div>
               <p className="mt-1 text-xs text-slate-300">
-                {currentOutlet ? `${currentOutlet.name} · Stall ${currentOutlet.stallCode}` : 'Outlet order board'}
+                {currentOutlet ? `${currentOutlet.name} · ${profile?.mall.name} · Stall ${currentOutlet.stallCode}` : 'Outlet order board'}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
-              <select
-                aria-label="Select Mall"
-                value={selectedMallId}
-                onChange={(e) => setSelectedMallId(e.target.value)}
-                className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-white focus:border-orange-500 focus:outline-none"
-              >
-                {malls.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                aria-label="Select Outlet"
-                value={selectedOutletId}
-                onChange={(e) => {
-                  setSelectedOutletId(e.target.value);
-                  setLastAlertToken(null);
-                }}
-                className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-white focus:border-orange-500 focus:outline-none"
-              >
-                {outlets.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.stallCode} · {o.name}
-                  </option>
-                ))}
-              </select>
+              <Link href="/vendor/menu" className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800">
+                <MenuIcon className="h-3.5 w-3.5" /> Manage menu
+              </Link>
 
               {currentOutlet && (
                 <button
@@ -324,7 +273,7 @@ function VendorDashboard({
               <button
                 type="button"
                 onClick={onSignOut}
-                title={`Signed in as ${vendorContact}`}
+                title={`Signed in as ${profile?.loginId ?? 'vendor'}`}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
               >
                 <LogOut className="h-3.5 w-3.5" />
@@ -335,7 +284,7 @@ function VendorDashboard({
                 type="button"
                 onClick={() =>
                   apiClient
-                    .getOutletOrderBook(selectedOutletId)
+                    .getOutletOrderBook(currentOutlet?.id ?? '')
                     .then((res) => setOrders(res.orders))
                 }
                 className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700"

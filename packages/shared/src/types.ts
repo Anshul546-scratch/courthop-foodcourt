@@ -16,6 +16,8 @@ export interface Mall {
   id: string;
   name: string;
   city: string;
+  pincode: string;
+  address: string;
   floorSummary: string;
   openHours: string;
   currency: string;
@@ -25,6 +27,7 @@ export interface Outlet {
   id: string;
   mallId: string;
   name: string;
+  address: string;
   slug: string;
   stallCode: string;
   tagline: string;
@@ -35,6 +38,58 @@ export interface Outlet {
   isOpen: boolean;
   bannerColor: string;
   emoji: string;
+}
+
+export interface VendorApplicationRequest {
+  outletName: string;
+  outletAddress: string;
+  pincode: string;
+  city: string;
+  mallId?: string;
+  newFoodCourtName?: string;
+  newFoodCourtAddress?: string;
+  cuisines: string[];
+  contactName: string;
+  email: string;
+  phone: string;
+  loginId: string;
+  password: string;
+}
+
+export interface VendorApplication {
+  id: string;
+  outletName: string;
+  outletAddress: string;
+  pincode: string;
+  city: string;
+  mallId: string | null;
+  foodCourtName: string | null;
+  newFoodCourtName: string | null;
+  newFoodCourtAddress: string | null;
+  cuisines: string[];
+  contactName: string;
+  email: string;
+  phone: string;
+  loginId: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  createdAt: string;
+}
+
+export interface VendorProfile {
+  outlet: Outlet;
+  mall: Mall;
+  loginId: string;
+  menuItems: MenuItem[];
+}
+
+export interface CreateMenuItemRequest {
+  name: string;
+  description: string;
+  category: string;
+  cuisine: string;
+  dietaryType: DietaryType;
+  priceCents: number;
+  prepMins: number;
 }
 
 export interface MenuItem {
