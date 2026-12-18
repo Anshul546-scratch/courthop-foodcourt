@@ -1,5 +1,6 @@
 const VENDOR_SESSION_KEY = 'shophop_vendor_session';
 const ADMIN_SESSION_KEY = 'shophop_admin_session';
+const CUSTOMER_SESSION_KEY = 'shophop_customer_session';
 
 export function getVendorSession(): string | null {
   return window.sessionStorage.getItem(VENDOR_SESSION_KEY);
@@ -25,7 +26,24 @@ export function clearAdminSession(): void {
   window.sessionStorage.removeItem(ADMIN_SESSION_KEY);
 }
 
-export function getAuthToken(): string | null {
+export function getCustomerSession(): string | null {
+  return window.sessionStorage.getItem(CUSTOMER_SESSION_KEY);
+}
+
+export function setCustomerSession(token: string): void {
+  window.sessionStorage.setItem(CUSTOMER_SESSION_KEY, token);
+}
+
+export function clearCustomerSession(): void {
+  window.sessionStorage.removeItem(CUSTOMER_SESSION_KEY);
+}
+
+export function getAuthToken(path?: string): string | null {
   if (typeof window === 'undefined') return null;
-  return getVendorSession() ?? getAdminSession();
+  if (path?.startsWith('/api/customer/') || path === '/api/orders/checkout') {
+    return getCustomerSession();
+  }
+  if (path?.startsWith('/api/vendor/')) return getVendorSession();
+  if (path?.startsWith('/api/admin/')) return getAdminSession();
+  return null;
 }

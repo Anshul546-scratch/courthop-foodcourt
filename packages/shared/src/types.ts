@@ -90,6 +90,33 @@ export interface CreateMenuItemRequest {
   dietaryType: DietaryType;
   priceCents: number;
   prepMins: number;
+  imageUrl?: string;
+  ingredients?: string[];
+  allergens?: string[];
+}
+
+export interface CustomerIdentity {
+  id: string;
+  email: string | null;
+  phone: string | null;
+  displayName: string;
+}
+
+export interface VendorReport {
+  from: string;
+  to: string;
+  orderCount: number;
+  completedCount: number;
+  rejectedCount: number;
+  salesCents: number;
+  itemsSold: number;
+}
+
+export interface AdminOverview {
+  customers: Array<{ id: string; email: string | null; phone: string | null; createdAt: string }>;
+  outlets: Array<{ id: string; name: string; stallCode: string; mallName: string; isOpen: boolean; approved: boolean }>;
+  foodCourts: Mall[];
+  pendingApplications: number;
 }
 
 export interface MenuItem {
@@ -104,6 +131,9 @@ export interface MenuItem {
   prepMins: number;
   isBestseller: boolean;
   isAvailable: boolean;
+  imageUrl?: string;
+  ingredients?: string[];
+  allergens?: string[];
 }
 
 export interface ExploreFilters {
@@ -207,8 +237,9 @@ export interface ParentOrder {
 
 export interface CheckoutRequest {
   mallId: string;
-  customerName: string;
-  customerPhone: string;
+  customerName?: string;
+  customerPhone?: string;
+  customerEmail?: string;
   paymentMethod: PaymentMethod;
   items: Array<{
     menuItemId: string;

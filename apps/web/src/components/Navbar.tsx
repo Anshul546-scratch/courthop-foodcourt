@@ -2,10 +2,15 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { ChefHat, ReceiptText, Store, UtensilsCrossed } from 'lucide-react';
+import { ChefHat, CircleUserRound, ReceiptText, Store, UtensilsCrossed } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { getCustomerSession } from '@/lib/vendor-session';
 
 export function Navbar({ cartCount }: { cartCount?: number }) {
   const pathname = usePathname();
+  const [customerSignedIn, setCustomerSignedIn] = useState(false);
+
+  useEffect(() => setCustomerSignedIn(Boolean(getCustomerSession())), []);
 
   const linkClass = (active: boolean) =>
     `inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition ${
@@ -32,31 +37,25 @@ export function Navbar({ cartCount }: { cartCount?: number }) {
         </Link>
 
         <nav className="flex items-center gap-1.5 sm:gap-2">
-          <Link href="/" className={linkClass(pathname === '/')}>
-            <Store className="h-4 w-4" />
-            <span>Explore Outlets</span>
-            {typeof cartCount === 'number' && cartCount > 0 && (
-              <span className="ml-0.5 rounded-full bg-white/20 px-1.5 py-0.5 text-xs font-bold">
-                {cartCount}
-              </span>
-            )}
-          </Link>
-
-          <Link
-            href="/orders"
-            className={linkClass(pathname.startsWith('/orders'))}
-          >
-            <ReceiptText className="h-4 w-4" />
-            <span>My Orders</span>
-          </Link>
-
-          <Link
-            href="/vendor"
-            className={linkClass(pathname.startsWith('/vendor'))}
-          >
-            <ChefHat className="h-4 w-4" />
-            <span>Vendor Portal</span>
-          </Link>
+          {pathname.startsWith('/vendor') ? (
+            <>
+              <Link href="/order" className={linkClass(false)}><Store className="h-4 w-4" /><span>Place your order</span></Link>
+              <Link href="/vendor" className={linkClass(pathname === '/vendor')}><ReceiptText className="h-4 w-4" /><span>Order dashboard</span></Link>
+              <Link href="/vendor/menu" className={linkClass(pathname === '/vendor/menu')}><ChefHat className="h-4 w-4" /><span>Item details</span></Link>
+              <Link href="/vendor/reports" className={linkClass(pathname === '/vendor/reports')}><span>Reports</span></Link>
+              <Link href="/vendor/profile" className={linkClass(pathname === '/vendor/profile')}><CircleUserRound className="h-4 w-4" /><span>Profile</span></Link>
+            </>
+          ) : (
+            <>
+              <Link href="/order" className={linkClass(pathname === '/order')}>
+                <Store className="h-4 w-4" />
+                <span>Place your order</span>
+                {typeof cartCount === 'number' && cartCount > 0 && <span className="ml-0.5 rounded-full bg-white/20 px-1.5 py-0.5 text-xs font-bold">{cartCount}</span>}
+              </Link>
+              <Link href="/orders" className={linkClass(pathname.startsWith('/orders'))}><ReceiptText className="h-4 w-4" /><span>My Orders</span></Link>
+              <Link href={customerSignedIn ? '/customer/profile' : '/customer/login'} className={linkClass(pathname.startsWith('/customer'))}><CircleUserRound className="h-4 w-4" /><span>{customerSignedIn ? 'Profile' : 'Login'}</span></Link>
+            </>
+          )}
         </nav>
       </div>
     </header>

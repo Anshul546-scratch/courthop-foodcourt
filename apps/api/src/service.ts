@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  type AdminOverview,
   type CreateMenuItemRequest,
   filterOutletsAndItems,
   type CheckoutRequest,
@@ -22,6 +23,7 @@ import {
   type VendorApplication,
   type VendorApplicationRequest,
   type VendorProfile,
+  type VendorReport,
 } from '@foodcourt/shared';
 import type { PaymentProvider } from './payments.js';
 import type { OrderEventHub } from './sse.js';
@@ -168,7 +170,8 @@ export class FoodCourtService {
     const itemRows = this.db
       .prepare(
         `SELECT m.id, m.outlet_id, m.name, m.description, m.category, m.cuisine,
-                m.dietary_type, m.price_cents, m.prep_mins, m.is_bestseller, m.is_available
+                m.dietary_type, m.price_cents, m.prep_mins, m.is_bestseller, m.is_available,
+                m.image_url, m.ingredients_json, m.allergens_json
          FROM menu_items m
          JOIN outlets o ON o.id = m.outlet_id
          WHERE o.mall_id = ? AND m.is_available = 1
@@ -186,6 +189,9 @@ export class FoodCourtService {
       prep_mins: number;
       is_bestseller: number;
       is_available: number;
+      image_url: string | null;
+      ingredients_json: string;
+      allergens_json: string;
     }>;
 
     const items: MenuItem[] = itemRows.map((m) => ({
@@ -200,6 +206,9 @@ export class FoodCourtService {
       prepMins: m.prep_mins,
       isBestseller: Boolean(m.is_bestseller),
       isAvailable: Boolean(m.is_available),
+      imageUrl: m.image_url ?? undefined,
+      ingredients: JSON.parse(m.ingredients_json) as string[],
+      allergens: JSON.parse(m.allergens_json) as string[],
     }));
 
     const cuisineSet = new Set<string>();
@@ -218,9 +227,21 @@ export class FoodCourtService {
     };
   }
 
-  createCheckout(req: CheckoutRequest): CheckoutResponse {
-    if (!req.customerName?.trim() || !req.customerPhone?.trim()) {
-      throw new ServiceError(400, 'Customer name and phone are required');
+  createCheckout(req: CheckoutRequest, authenticatedCustomerId?: string): CheckoutResponse {
+    let customerName = req.customerName?.trim() ?? '';
+    let customerContact = req.customerPhone?.trim() ?? req.customerEmail?.trim() ?? '';
+    if (authenticatedCustomerId) {
+      const customer = this.db.prepare(
+        'SELECT email, phone, display_name FROM customers WHERE id = ?',
+      ).get(authenticatedCustomerId) as
+        | { email: string | null; phone: string | null; display_name: string }
+        | undefined;
+      if (!customer) throw new ServiceError(401, 'Customer session is no longer valid');
+      customerName = customerName || customer.display_name || 'ShopHop customer';
+      customerContact = customer.phone ?? customer.email ?? '';
+    }
+    if (!customerName || !customerContact) {
+      throw new ServiceError(400, 'Sign in and provide your name to place this order');
     }
     if (!req.items || req.items.length === 0) {
       throw new ServiceError(400, 'Cart cannot be empty');
@@ -291,9 +312,9 @@ export class FoodCourtService {
       (sum, item) => sum + item.unitPriceCents * item.quantity,
       0,
     );
-    const taxCents = Math.round(subtotalCents * TAX_RATE);
+    const taxCents = Math.round(subtotalCents - subtotalCents / (1 + TAX_RATE));
     const platformFeeCents = PLATFORM_FEE_CENTS;
-    const totalCents = subtotalCents + taxCents + platformFeeCents;
+    const totalCents = subtotalCents + platformFeeCents;
 
     const orderId = `ord_${crypto.randomBytes(6).toString('hex')}`;
     const paymentId = `pay_${crypto.randomBytes(6).toString('hex')}`;
@@ -305,16 +326,17 @@ export class FoodCourtService {
       this.db
         .prepare(
           `INSERT INTO orders (
-            id, mall_id, customer_name, customer_phone, subtotal_cents,
+            id, mall_id, customer_id, customer_name, customer_phone, subtotal_cents,
             tax_cents, platform_fee_cents, total_cents, payment_status,
             cart_snapshot_json, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)`,
         )
         .run(
           orderId,
           req.mallId,
-          req.customerName.trim(),
-          req.customerPhone.trim(),
+          authenticatedCustomerId ?? null,
+          customerName,
+          customerContact,
           subtotalCents,
           taxCents,
           platformFeeCents,
@@ -828,13 +850,15 @@ export class FoodCourtService {
     const menuItems = this.db
       .prepare(
         `SELECT id, outlet_id, name, description, category, cuisine, dietary_type,
-                price_cents, prep_mins, is_bestseller, is_available
+                price_cents, prep_mins, is_bestseller, is_available,
+                image_url, ingredients_json, allergens_json
          FROM menu_items WHERE outlet_id = ? ORDER BY name`,
       )
       .all(outletId) as Array<{
       id: string; outlet_id: string; name: string; description: string;
       category: string; cuisine: string; dietary_type: DietaryType;
       price_cents: number; prep_mins: number; is_bestseller: number; is_available: number;
+      image_url: string | null; ingredients_json: string; allergens_json: string;
     }>;
     return {
       loginId,
@@ -876,6 +900,9 @@ export class FoodCourtService {
         prepMins: item.prep_mins,
         isBestseller: Boolean(item.is_bestseller),
         isAvailable: Boolean(item.is_available),
+        imageUrl: item.image_url ?? undefined,
+        ingredients: JSON.parse(item.ingredients_json) as string[],
+        allergens: JSON.parse(item.allergens_json) as string[],
       })),
     };
   }
@@ -891,11 +918,17 @@ export class FoodCourtService {
     const name = item.name?.trim();
     const category = item.category?.trim();
     const cuisine = item.cuisine?.trim();
+    const ingredients = item.ingredients ?? [];
+    const allergens = item.allergens ?? [];
     if (!name || name.length > 80 || !category || category.length > 50 ||
         !cuisine || cuisine.length > 40 || !Number.isInteger(item.priceCents) ||
         item.priceCents < 1 || !Number.isInteger(item.prepMins) ||
         item.prepMins < 1 || item.prepMins > 240 ||
-        !['VEG', 'NON_VEG', 'VEGAN'].includes(item.dietaryType)) {
+        !['VEG', 'NON_VEG', 'VEGAN'].includes(item.dietaryType) ||
+        !Array.isArray(ingredients) || !Array.isArray(allergens) ||
+        ingredients.some((entry) => typeof entry !== 'string' || entry.length > 80) ||
+        allergens.some((entry) => typeof entry !== 'string' || entry.length > 40) ||
+        (item.imageUrl !== undefined && (typeof item.imageUrl !== 'string' || item.imageUrl.length > 2048))) {
       throw new ServiceError(400, 'Provide a valid dish name, category, cuisine, dietary type, price, and prep time');
     }
     const outlet = this.db
@@ -913,9 +946,15 @@ export class FoodCourtService {
     this.db.prepare(
       `INSERT INTO menu_items (
         id, outlet_id, name, description, category, cuisine, dietary_type,
-        price_cents, prep_mins, is_bestseller, is_available
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1)`,
-    ).run(id, outletId, name, description, category, cuisine, item.dietaryType, item.priceCents, item.prepMins);
+        price_cents, prep_mins, is_bestseller, is_available, image_url,
+        ingredients_json, allergens_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?)`,
+    ).run(
+      id, outletId, name, description, category, cuisine, item.dietaryType,
+      item.priceCents, item.prepMins, item.imageUrl ?? null,
+      JSON.stringify([...new Set(ingredients.map((entry) => entry.trim()).filter(Boolean))]),
+      JSON.stringify([...new Set(allergens.map((entry) => entry.trim()).filter(Boolean))]),
+    );
     return {
       id,
       outletId,
@@ -928,7 +967,134 @@ export class FoodCourtService {
       prepMins: item.prepMins,
       isBestseller: false,
       isAvailable: true,
+      imageUrl: item.imageUrl,
+      ingredients,
+      allergens,
     };
+  }
+
+  updateVendorMenuAvailability(
+    outletId: string,
+    menuItemId: string,
+    isAvailable: boolean,
+  ): MenuItem {
+    const result = this.db.prepare(
+      'UPDATE menu_items SET is_available = ? WHERE id = ? AND outlet_id = ?',
+    ).run(isAvailable ? 1 : 0, menuItemId, outletId);
+    if (!result.changes) throw new ServiceError(404, 'Menu item not found');
+    const login = this.db.prepare('SELECT login_id FROM vendor_accounts WHERE outlet_id = ?')
+      .get(outletId) as { login_id: string } | undefined;
+    if (!login) throw new ServiceError(404, 'Vendor account not found');
+    const profile = this.getVendorProfile(outletId, login.login_id);
+    const item = profile.menuItems.find((entry) => entry.id === menuItemId);
+    if (!item) throw new ServiceError(404, 'Menu item not found');
+    return item;
+  }
+
+  listVendorOrders(outletId: string, from?: string): OutletOrderRecord[] {
+    if (from && !Number.isFinite(Date.parse(from))) {
+      throw new ServiceError(400, 'Invalid order date');
+    }
+    return from
+      ? this.queryOutletOrders('oo.outlet_id = ? AND oo.created_at >= ?', outletId, from)
+      : this.getOutletOrderBook(outletId);
+  }
+
+  getVendorReport(outletId: string, from: string, to: string): VendorReport {
+    const start = Date.parse(from);
+    const end = Date.parse(to);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end ||
+        end - start > 366 * 24 * 60 * 60 * 1000) {
+      throw new ServiceError(400, 'Select a valid report period of up to 366 days');
+    }
+    const startIso = new Date(start).toISOString();
+    const endIso = new Date(end).toISOString();
+    const row = this.db.prepare(
+      `SELECT COUNT(*) AS order_count,
+              SUM(CASE WHEN status = 'COMPLETED' THEN 1 ELSE 0 END) AS completed_count,
+              SUM(CASE WHEN status = 'REJECTED' THEN 1 ELSE 0 END) AS rejected_count,
+              SUM(CASE WHEN status != 'REJECTED' THEN subtotal_cents ELSE 0 END) AS sales_cents
+       FROM outlet_orders WHERE outlet_id = ? AND created_at >= ? AND created_at <= ?`,
+    ).get(outletId, startIso, endIso) as {
+      order_count: number;
+      completed_count: number | null;
+      rejected_count: number | null;
+      sales_cents: number | null;
+    };
+    const items = this.db.prepare(
+      `SELECT SUM(oi.quantity) AS items_sold FROM order_items oi
+       JOIN outlet_orders oo ON oo.id = oi.outlet_order_id
+       WHERE oo.outlet_id = ? AND oo.created_at >= ? AND oo.created_at <= ?
+         AND oo.status != 'REJECTED'`,
+    ).get(outletId, startIso, endIso) as { items_sold: number | null };
+    return {
+      from: startIso,
+      to: endIso,
+      orderCount: row.order_count,
+      completedCount: row.completed_count ?? 0,
+      rejectedCount: row.rejected_count ?? 0,
+      salesCents: row.sales_cents ?? 0,
+      itemsSold: items.items_sold ?? 0,
+    };
+  }
+
+  getVendorMenuSuggestions(outletId: string): { cuisines: string[]; ingredients: string[] } {
+    const outlet = this.db.prepare('SELECT mall_id FROM outlets WHERE id = ?')
+      .get(outletId) as { mall_id: string } | undefined;
+    if (!outlet) throw new ServiceError(404, 'Outlet not found');
+    const cuisineRows = this.db.prepare(
+      'SELECT cuisines_json FROM outlets WHERE mall_id = ?',
+    ).all(outlet.mall_id) as Array<{ cuisines_json: string }>;
+    const ingredientRows = this.db.prepare(
+      `SELECT mi.ingredients_json FROM menu_items mi
+       JOIN outlets o ON o.id = mi.outlet_id WHERE o.mall_id = ?`,
+    ).all(outlet.mall_id) as Array<{ ingredients_json: string }>;
+    return {
+      cuisines: [...new Set(cuisineRows.flatMap((row) => JSON.parse(row.cuisines_json) as string[]))]
+        .sort((a, b) => a.localeCompare(b)),
+      ingredients: [...new Set(ingredientRows.flatMap((row) => JSON.parse(row.ingredients_json) as string[]))]
+        .sort((a, b) => a.localeCompare(b)),
+    };
+  }
+
+  getAdminOverview(): AdminOverview {
+    const customers = this.db.prepare(
+      'SELECT id, email, phone, created_at FROM customers ORDER BY created_at DESC',
+    ).all() as Array<{ id: string; email: string | null; phone: string | null; created_at: string }>;
+    const outlets = this.db.prepare(
+      `SELECT o.id, o.name, o.stall_code, m.name AS mall_name, o.is_open,
+              CASE WHEN va.outlet_id IS NULL THEN 0 ELSE 1 END AS approved
+       FROM outlets o JOIN malls m ON m.id = o.mall_id
+       LEFT JOIN vendor_accounts va ON va.outlet_id = o.id ORDER BY m.name, o.name`,
+    ).all() as Array<{
+      id: string; name: string; stall_code: string; mall_name: string;
+      is_open: number; approved: number;
+    }>;
+    return {
+      customers: customers.map((customer) => ({
+        id: customer.id,
+        email: customer.email,
+        phone: customer.phone,
+        createdAt: customer.created_at,
+      })),
+      outlets: outlets.map((outlet) => ({
+        id: outlet.id,
+        name: outlet.name,
+        stallCode: outlet.stall_code,
+        mallName: outlet.mall_name,
+        isOpen: Boolean(outlet.is_open),
+        approved: Boolean(outlet.approved),
+      })),
+      foodCourts: this.listMalls(),
+      pendingApplications: this.listVendorApplications().filter((entry) => entry.status === 'PENDING').length,
+    };
+  }
+
+  listCustomerOrdersById(customerId: string): ParentOrder[] {
+    const rows = this.db.prepare(
+      'SELECT id FROM orders WHERE customer_id = ? ORDER BY created_at DESC',
+    ).all(customerId) as Array<{ id: string }>;
+    return rows.map(({ id }) => this.getOrder(id));
   }
 
   createVendorStreamToken(outletId: string): string {
@@ -1088,7 +1254,7 @@ export class FoodCourtService {
     return list[0];
   }
 
-  private queryOutletOrders(whereClause: string, param: string): OutletOrderRecord[] {
+  private queryOutletOrders(whereClause: string, ...params: string[]): OutletOrderRecord[] {
     const rows = this.db
       .prepare(
         `SELECT oo.id, oo.parent_order_id, oo.outlet_id, o.name AS outlet_name,
@@ -1101,7 +1267,7 @@ export class FoodCourtService {
          WHERE ${whereClause}
          ORDER BY oo.created_at DESC`,
       )
-      .all(param) as Array<{
+      .all(...params) as Array<{
       id: string;
       parent_order_id: string;
       outlet_id: string;

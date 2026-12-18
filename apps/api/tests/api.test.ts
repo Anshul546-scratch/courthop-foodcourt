@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { createApp } from '../src/app';
-import { hashPassword } from '../src/auth';
+import { hashPassword, issueCustomerSession } from '../src/auth';
 
 async function startTestServer() {
   const previousAdminId = process.env.SHOPHOP_ADMIN_LOGIN_ID;
@@ -10,6 +10,11 @@ async function startTestServer() {
   process.env.SHOPHOP_ADMIN_LOGIN_ID = 'test-admin';
   process.env.SHOPHOP_ADMIN_PASSWORD = 'test-admin-password';
   const { app, db } = createApp(':memory:');
+  const customerId = 'test-customer';
+  db.prepare(
+    'INSERT INTO customers (id, email, phone, display_name, created_at) VALUES (?, ?, ?, ?, ?)',
+  ).run(customerId, 'customer@example.com', '9876543210', 'Test Customer', new Date().toISOString());
+  const customerToken = issueCustomerSession(db, customerId);
   for (const [loginId, outletId] of [
     ['test-spice', 'out-spice-route'],
     ['test-napoli', 'out-napoli-slice'],
@@ -27,6 +32,7 @@ async function startTestServer() {
   const baseUrl = `http://127.0.0.1:${port}`;
   return {
     baseUrl,
+    customerToken,
     loginVendor: async (loginId = 'test-spice') => {
       const response = await fetch(`${baseUrl}/api/vendor/login`, {
         method: 'POST',
@@ -98,7 +104,7 @@ test('vendor application requires admin approval before login and outlet creatio
 
     const applicationResponse = await fetch(`${srv.baseUrl}/api/vendor/applications`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${srv.customerToken}` },
       body: JSON.stringify({
         outletName: 'Test Noodle House',
         outletAddress: 'Unit 12, Level 2',
@@ -205,7 +211,7 @@ test('outlets start offline and accept orders after the vendor goes live', async
     const checkout = () =>
       fetch(`${srv.baseUrl}/api/orders/checkout`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${srv.customerToken}` },
         body: JSON.stringify({
           mallId: 'mall-orion',
           customerName: 'Aarav',
@@ -226,6 +232,26 @@ test('outlets start offline and accept orders after the vendor goes live', async
   }
 });
 
+test('checkout rejects customers without a verified session', async () => {
+  const srv = await startTestServer();
+  try {
+    const response = await fetch(`${srv.baseUrl}/api/orders/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mallId: 'mall-orion',
+        customerName: 'Unverified',
+        customerPhone: '9876543210',
+        paymentMethod: 'UPI',
+        items: [{ menuItemId: 'item-sr-1', quantity: 1 }],
+      }),
+    });
+    assert.equal(response.status, 401);
+  } finally {
+    await srv.close();
+  }
+});
+
 test('failed payment does not create outlet order book entries', async () => {
   const srv = await startTestServer();
   try {
@@ -233,7 +259,7 @@ test('failed payment does not create outlet order book entries', async () => {
     await setOutletOpen(srv.baseUrl, token, 'out-spice-route');
     const checkoutRes = await fetch(`${srv.baseUrl}/api/orders/checkout`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${srv.customerToken}` },
       body: JSON.stringify({
         mallId: 'mall-orion',
         customerName: 'Aarav',
@@ -321,7 +347,7 @@ test('multi-outlet checkout routes split sub-orders and streams live SSE events'
     // Place a single multi-outlet order across Spice Route + Napoli Woodfire
     const checkoutRes = await fetch(`${srv.baseUrl}/api/orders/checkout`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spiceToken}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${srv.customerToken}` },
       body: JSON.stringify({
         mallId: 'mall-orion',
         customerName: 'Diya',

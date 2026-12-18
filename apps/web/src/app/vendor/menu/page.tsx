@@ -25,6 +25,10 @@ export default function VendorMenuPage() {
   const [dietaryType, setDietaryType] = useState<DietaryType>('VEG');
   const [price, setPrice] = useState('');
   const [prepMins, setPrepMins] = useState('10');
+  const [imageUrl, setImageUrl] = useState('');
+  const [ingredients, setIngredients] = useState('');
+  const [allergens, setAllergens] = useState<string[]>([]);
+  const allergenOptions = ['eggs', 'dairy', 'peanuts', 'nuts', 'shellfish', 'wheat', 'soy', 'butter'];
 
   useEffect(() => {
     if (!getVendorSession()) {
@@ -53,6 +57,9 @@ export default function VendorMenuPage() {
       dietaryType,
       priceCents: Math.round(Number(price) * 100),
       prepMins: Number(prepMins),
+      imageUrl: imageUrl.trim() || undefined,
+      ingredients: ingredients.split(',').map((entry) => entry.trim()).filter(Boolean),
+      allergens,
     };
     try {
       const { menuItem } = await apiClient.createVendorMenuItem(payload);
@@ -72,11 +79,24 @@ export default function VendorMenuPage() {
       setCuisine('');
       setPrice('');
       setPrepMins('10');
+      setImageUrl('');
+      setIngredients('');
+      setAllergens([]);
       setSuccess('Dish added to your menu and made available to customers.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to add dish');
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function toggleAvailability(item: MenuItem) {
+    setError(null);
+    try {
+      const { menuItem } = await apiClient.updateVendorMenuAvailability(item.id, !item.isAvailable);
+      setItems((current) => current.map((entry) => entry.id === item.id ? menuItem : entry));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update item availability');
     }
   }
 
@@ -108,7 +128,10 @@ export default function VendorMenuPage() {
               <label className="block text-sm font-semibold text-slate-700">Dietary type<select className={field} value={dietaryType} onChange={(e) => setDietaryType(e.target.value as DietaryType)}><option value="VEG">Vegetarian</option><option value="NON_VEG">Non-vegetarian</option><option value="VEGAN">Vegan</option></select></label>
               <label className="block text-sm font-semibold text-slate-700">Price (₹)<input className={field} type="number" min="0.01" step="0.01" value={price} onChange={(e) => setPrice(e.target.value)} required /></label>
               <label className="block text-sm font-semibold text-slate-700">Prep time (minutes)<input className={field} type="number" min="1" max="240" step="1" value={prepMins} onChange={(e) => setPrepMins(e.target.value)} required /></label>
+              <label className="block text-sm font-semibold text-slate-700">Photo URL (optional)<input className={field} type="url" value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} placeholder="https://…" /></label>
             </div>
+            <label className="block text-sm font-semibold text-slate-700">Ingredients, separated by commas<input className={field} value={ingredients} onChange={(e) => setIngredients(e.target.value)} placeholder="Tomato, basil, olive oil" /></label>
+            <fieldset><legend className="text-sm font-semibold text-slate-700">Contains</legend><div className="mt-2 flex flex-wrap gap-2">{allergenOptions.map((allergen) => <label key={allergen} className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold capitalize text-slate-700"><input type="checkbox" checked={allergens.includes(allergen)} onChange={(event) => setAllergens((current) => event.target.checked ? [...current, allergen] : current.filter((entry) => entry !== allergen))} />{allergen}</label>)}</div></fieldset>
             {error && <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2.5 text-sm text-rose-700">{error}</p>}
             {success && <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2.5 text-sm text-emerald-700">{success}</p>}
             <button type="submit" disabled={busy} className="inline-flex items-center gap-2 rounded-xl bg-orange-600 px-4 py-3 text-sm font-bold text-white hover:bg-orange-700 disabled:opacity-60"><Plus className="h-4 w-4" />{busy ? 'Adding…' : 'Add dish'}</button>
@@ -128,7 +151,9 @@ export default function VendorMenuPage() {
                   <span className="shrink-0 font-bold text-slate-900">{formatMoney(item.priceCents)}</span>
                 </div>
                 {item.description && <p className="mt-2 text-sm leading-5 text-slate-600">{item.description}</p>}
-                <p className="mt-2 text-xs text-slate-400">{item.prepMins} min prep · {item.isAvailable ? 'Available' : 'Unavailable'}</p>
+                {item.ingredients?.length ? <p className="mt-2 text-xs text-slate-500">Ingredients: {item.ingredients.join(', ')}</p> : null}
+                {item.allergens?.length ? <p className="mt-1 text-xs text-amber-700">Contains: {item.allergens.join(', ')}</p> : null}
+                <div className="mt-3 flex items-center justify-between"><p className="text-xs text-slate-400">{item.prepMins} min prep · {item.isAvailable ? 'Available' : 'Out of stock'}</p><button type="button" role="switch" aria-checked={item.isAvailable} onClick={() => toggleAvailability(item)} className={`relative h-6 w-11 rounded-full transition ${item.isAvailable ? 'bg-emerald-600' : 'bg-slate-300'}`}><span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition ${item.isAvailable ? 'left-6' : 'left-1'}`} /></button></div>
               </article>
             ))}
           </div>

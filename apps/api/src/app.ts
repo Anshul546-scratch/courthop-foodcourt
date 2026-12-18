@@ -5,11 +5,21 @@ import { initDatabase } from './db.js';
 import { SandboxPaymentProvider } from './payments.js';
 import { FoodCourtService, ServiceError } from './service.js';
 import { OrderEventHub } from './sse.js';
-import { constantTimeEqual, issueSession, resolveSession, revokeSession } from './auth.js';
+import {
+  constantTimeEqual,
+  issueCustomerSession,
+  issueSession,
+  resolveCustomerSession,
+  resolveSession,
+  revokeCustomerSession,
+  revokeSession,
+} from './auth.js';
+import { sendCustomerOtp, verifyCustomerOtp } from './otp.js';
 
 type AuthenticatedRequest = Request & {
   vendorOutletId?: string;
   authToken?: string;
+  customerId?: string;
 };
 
 function parseCsv(value: unknown): string[] {
@@ -51,6 +61,17 @@ export function createApp(dbPath: string) {
     }
     next();
   };
+  const requireCustomer = (req: Request, res: Response, next: NextFunction) => {
+    const token = req.header('authorization')?.replace(/^Bearer\s+/i, '');
+    const customerId = token ? resolveCustomerSession(db, token) : undefined;
+    if (!customerId) {
+      res.status(401).json({ error: 'Customer verification required' });
+      return;
+    }
+    (req as AuthenticatedRequest).customerId = customerId;
+    (req as AuthenticatedRequest).authToken = token;
+    next();
+  };
 
   app.get('/health', (_req, res) => {
     res.json({ ok: true });
@@ -58,6 +79,67 @@ export function createApp(dbPath: string) {
 
   app.get('/api/malls', (_req, res) => {
     res.json({ malls: service.listMalls() });
+  });
+
+  app.get('/api/admin/overview', requireAdmin, (_req, res) => {
+    res.json({ overview: service.getAdminOverview() });
+  });
+
+  app.post('/api/customer/otp/request', async (req, res, next) => {
+    try {
+      const { type, contact } = req.body ?? {};
+      if (type !== 'email' && type !== 'mobile') {
+        throw new ServiceError(400, 'type must be email or mobile');
+      }
+      if (typeof contact !== 'string') throw new ServiceError(400, 'contact is required');
+      await sendCustomerOtp(db, type, contact);
+      res.json({ ok: true, expiresInSeconds: 600 });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/api/customer/otp/verify', (req, res, next) => {
+    try {
+      const { type, contact, code } = req.body ?? {};
+      if (type !== 'email' && type !== 'mobile') {
+        throw new ServiceError(400, 'type must be email or mobile');
+      }
+      if (typeof contact !== 'string' || typeof code !== 'string') {
+        throw new ServiceError(400, 'contact and verification code are required');
+      }
+      const customer = verifyCustomerOtp(db, type, contact, code);
+      const token = issueCustomerSession(db, customer.id);
+      res.json({ token, customer });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get('/api/customer/me', requireCustomer, (req, res) => {
+    const customerId = (req as AuthenticatedRequest).customerId!;
+    const customer = db.prepare(
+      'SELECT id, email, phone, display_name FROM customers WHERE id = ?',
+    ).get(customerId) as { id: string; email: string | null; phone: string | null; display_name: string };
+    res.json({
+      customer: {
+        id: customer.id,
+        email: customer.email,
+        phone: customer.phone,
+        displayName: customer.display_name,
+      },
+    });
+  });
+
+  app.post('/api/customer/logout', requireCustomer, (req, res) => {
+    const token = (req as AuthenticatedRequest).authToken;
+    if (token) revokeCustomerSession(db, token);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/customer/orders', requireCustomer, (req, res) => {
+    const customerId = (req as AuthenticatedRequest).customerId!;
+    res.json({ orders: service.listCustomerOrdersById(customerId) });
   });
 
   app.get('/api/vendor/food-courts', (req, res) => {
@@ -107,6 +189,50 @@ export function createApp(dbPath: string) {
       const outletId = (req as AuthenticatedRequest).vendorOutletId!;
       const menuItem = service.createVendorMenuItem(outletId, req.body);
       res.status(201).json({ menuItem });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.patch('/api/vendor/menu-items/:menuItemId/availability', requireVendor, (req, res, next) => {
+    try {
+      if (typeof req.body?.isAvailable !== 'boolean') {
+        throw new ServiceError(400, 'isAvailable must be a boolean');
+      }
+      const menuItem = service.updateVendorMenuAvailability(
+        (req as AuthenticatedRequest).vendorOutletId!,
+        req.params.menuItemId,
+        req.body.isAvailable,
+      );
+      res.json({ menuItem });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get('/api/vendor/orders', requireVendor, (req, res, next) => {
+    try {
+      const from = typeof req.query.from === 'string' ? req.query.from : undefined;
+      res.json({
+        orders: service.listVendorOrders((req as AuthenticatedRequest).vendorOutletId!, from),
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get('/api/vendor/reports', requireVendor, (req, res, next) => {
+    try {
+      if (typeof req.query.from !== 'string' || typeof req.query.to !== 'string') {
+        throw new ServiceError(400, 'from and to dates are required');
+      }
+      res.json({
+        report: service.getVendorReport(
+          (req as AuthenticatedRequest).vendorOutletId!,
+          req.query.from,
+          req.query.to,
+        ),
+      });
     } catch (error) {
       next(error);
     }
@@ -179,9 +305,10 @@ export function createApp(dbPath: string) {
     }
   });
 
-  app.post('/api/orders/checkout', (req, res, next) => {
+  app.post('/api/orders/checkout', requireCustomer, (req, res, next) => {
     try {
-      const result = service.createCheckout(req.body);
+      const customerId = (req as AuthenticatedRequest).customerId!;
+      const result = service.createCheckout(req.body, customerId);
       res.status(201).json(result);
     } catch (err) {
       next(err);

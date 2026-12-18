@@ -5,7 +5,7 @@ A full-stack monorepo enabling mall visitors to explore food court outlets with 
 ## Workspaces
 - `packages/shared`: Shared TypeScript types, multi-filter logic, cart grouping/pricing, and typed REST/SSE client.
 - `apps/api`: Node.js 22 + Express + `node:sqlite` + SSE real-time hub (`http://localhost:4000`).
-- `apps/web`: Next.js App Router storefront (`/`), Live Order Tracker (`/orders/[orderId]`), and Vendor Order Book (`/vendor`) (`http://localhost:3000`).
+- `apps/web`: Next.js customer home (`/`), ordering explorer (`/order`), OTP login/profile, Live Order Tracker (`/orders/[orderId]`), Vendor Order Book (`/vendor`), and Admin Dashboard (`/admin`) (`http://localhost:3000`).
 - `apps/mobile`: React Native / Expo customer mobile app.
 
 ## Local Quick Start
@@ -21,7 +21,9 @@ A full-stack monorepo enabling mall visitors to explore food court outlets with 
    npm.cmd run dev:web
    ```
 3. Open:
-   - Customer Web Storefront: `http://localhost:3000`
+   - ShopHop home: `http://localhost:3000`
+   - Place an order: `http://localhost:3000/order`
+   - Customer OTP login: `http://localhost:3000/customer/login`
    - Vendor sign-in / application: `http://localhost:3000/vendor/login` and `/vendor/apply`
    - Admin application approvals: `http://localhost:3000/admin/login`
    - Vendor dashboard / order book: `http://localhost:3000/vendor`
@@ -49,3 +51,5 @@ This repository includes a `render.yaml` Blueprint and `.node-version` (`22.16.0
 4. Approval creates the outlet and activates its vendor login. The vendor can then add menu items and prices at `/vendor/menu`; the outlet remains closed until it goes live.
 
 Passwords are stored as salted hashes and vendor/admin API sessions expire after 12 hours. The admin credentials must be set outside source control. This test setup uses local SQLite on Render's ephemeral filesystem; applications and outlets may be lost when the service restarts or redeploys. Configure a persistent disk or managed database before relying on this data.
+
+Customer sign-in uses provider-backed one-time codes. Configure `SHOPHOP_OTP_SECRET` and either SendGrid (`SHOPHOP_EMAIL_API_KEY`, `SHOPHOP_EMAIL_FROM`) or Twilio (`SHOPHOP_SMS_ACCOUNT_SID`, `SHOPHOP_SMS_AUTH_TOKEN`, `SHOPHOP_SMS_FROM`) in the API environment before enabling customer login. Email/mobile checkout requires a verified customer session. OTP delivery is not simulated in development; missing provider credentials are reported as a configuration error.

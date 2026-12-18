@@ -52,12 +52,16 @@ export function initDatabase(dbPath: string): DatabaseSync {
       price_cents INTEGER NOT NULL,
       prep_mins INTEGER NOT NULL,
       is_bestseller INTEGER NOT NULL DEFAULT 0,
-      is_available INTEGER NOT NULL DEFAULT 1
+      is_available INTEGER NOT NULL DEFAULT 1,
+      image_url TEXT,
+      ingredients_json TEXT NOT NULL DEFAULT '[]',
+      allergens_json TEXT NOT NULL DEFAULT '[]'
     );
 
     CREATE TABLE IF NOT EXISTS orders (
       id TEXT PRIMARY KEY,
       mall_id TEXT NOT NULL REFERENCES malls(id),
+      customer_id TEXT REFERENCES customers(id),
       customer_name TEXT NOT NULL,
       customer_phone TEXT NOT NULL,
       subtotal_cents INTEGER NOT NULL,
@@ -148,11 +152,40 @@ export function initDatabase(dbPath: string): DatabaseSync {
       outlet_id TEXT NOT NULL REFERENCES outlets(id),
       expires_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS customers (
+      id TEXT PRIMARY KEY,
+      email TEXT COLLATE NOCASE UNIQUE,
+      phone TEXT UNIQUE,
+      display_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS customer_otp_requests (
+      id TEXT PRIMARY KEY,
+      contact_type TEXT NOT NULL,
+      contact_value TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      sent_at TEXT NOT NULL,
+      verified_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS customer_sessions (
+      token_hash TEXT PRIMARY KEY,
+      customer_id TEXT NOT NULL REFERENCES customers(id),
+      expires_at TEXT NOT NULL
+    );
   `);
 
   ensureColumn(db, 'malls', 'pincode', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'malls', 'address', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'outlets', 'address', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'menu_items', 'image_url', 'TEXT');
+  ensureColumn(db, 'menu_items', 'ingredients_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'menu_items', 'allergens_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'orders', 'customer_id', 'TEXT REFERENCES customers(id)');
   db.prepare(
     `UPDATE malls SET pincode = '560066', address = 'Level 3, Central Atrium'
      WHERE id = 'mall-orion' AND pincode = ''`,

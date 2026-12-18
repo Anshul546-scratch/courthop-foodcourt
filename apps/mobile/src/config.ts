@@ -7,4 +7,10 @@ const DEFAULT_HOST =
 export const API_BASE_URL =
   process.env.EXPO_PUBLIC_API_URL ?? DEFAULT_HOST;
 
-export const mobileApi = createFoodCourtClient(API_BASE_URL);
+let customerSession: string | null = null;
+
+export function setMobileCustomerSession(token: string | null): void {
+  customerSession = token;
+}
+
+export const mobileApi = createFoodCourtClient(API_BASE_URL, () => customerSession);

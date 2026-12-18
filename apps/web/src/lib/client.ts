@@ -44,6 +44,10 @@ export const apiClient: ReturnType<typeof createFoodCourtClient> = {
   loginVendor: (loginId, password) => client().loginVendor(loginId, password),
   getVendorProfile: () => client().getVendorProfile(),
   logoutVendor: () => client().logoutVendor(),
+  updateVendorMenuAvailability: (menuItemId, isAvailable) =>
+    client().updateVendorMenuAvailability(menuItemId, isAvailable),
+  listVendorOrders: (from) => client().listVendorOrders(from),
+  getVendorReport: (from, to) => client().getVendorReport(from, to),
   createVendorMenuItem: (payload) => client().createVendorMenuItem(payload),
   createVendorStreamToken: () => client().createVendorStreamToken(),
   loginAdmin: (loginId, password) => client().loginAdmin(loginId, password),
@@ -51,6 +55,13 @@ export const apiClient: ReturnType<typeof createFoodCourtClient> = {
   decideVendorApplication: (applicationId, decision) =>
     client().decideVendorApplication(applicationId, decision),
   logoutAdmin: () => client().logoutAdmin(),
+  getAdminOverview: () => client().getAdminOverview(),
+  requestCustomerOtp: (type, contact) => client().requestCustomerOtp(type, contact),
+  verifyCustomerOtp: (type, contact, code) =>
+    client().verifyCustomerOtp(type, contact, code),
+  getCustomer: () => client().getCustomer(),
+  logoutCustomer: () => client().logoutCustomer(),
+  listCustomerOrders: () => client().listCustomerOrders(),
   exploreMall: (filters) => client().exploreMall(filters),
   checkout: (payload) => client().checkout(payload),
   confirmPayment: (payload) => client().confirmPayment(payload),

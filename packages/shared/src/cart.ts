@@ -40,9 +40,9 @@ export function summarizeCart(items: CartItem[]): CartSummary {
     0,
   );
   const subtotalCents = groups.reduce((sum, g) => sum + g.subtotalCents, 0);
-  const taxCents = Math.round(subtotalCents * TAX_RATE);
+  const taxCents = Math.round(subtotalCents - subtotalCents / (1 + TAX_RATE));
   const platformFeeCents = groups.length > 0 ? PLATFORM_FEE_PER_ORDER_CENTS : 0;
-  const totalCents = subtotalCents + taxCents + platformFeeCents;
+  const totalCents = subtotalCents + platformFeeCents;
 
   return {
     groups,

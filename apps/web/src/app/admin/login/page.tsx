@@ -22,7 +22,7 @@ export default function AdminLoginPage() {
       const { token } = await apiClient.loginAdmin(loginId, password);
       clearVendorSession();
       setAdminSession(token);
-      router.replace('/admin/approvals');
+      router.replace('/admin');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in');
     } finally {

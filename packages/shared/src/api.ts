@@ -2,6 +2,7 @@ import type {
   CheckoutRequest,
   CheckoutResponse,
   ConfirmPaymentRequest,
+  CustomerIdentity,
   CreateMenuItemRequest,
   ExploreFilters,
   ExploreResponse,
@@ -9,6 +10,8 @@ import type {
   OrderStatus,
   OutletOrderRecord,
   ParentOrder,
+  AdminOverview,
+  VendorReport,
   VendorApplication,
   VendorApplicationRequest,
   VendorProfile,
@@ -26,16 +29,17 @@ export class ApiError extends Error {
 
 export function createFoodCourtClient(
   baseUrl: string,
-  getAuthToken?: () => string | null,
+  getAuthToken?: (path?: string) => string | null,
 ) {
   const root = baseUrl.replace(/\/$/, '');
 
   async function request<T>(path: string, init?: RequestInit): Promise<T> {
+    const token = getAuthToken?.(path);
     const res = await fetch(`${root}${path}`, {
       ...init,
       headers: {
         'Content-Type': 'application/json',
-        ...(getAuthToken?.() ? { Authorization: `Bearer ${getAuthToken()}` } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(init?.headers ?? {}),
       },
     });
@@ -70,6 +74,19 @@ export function createFoodCourtClient(
       }),
     getVendorProfile: () => request<{ profile: VendorProfile }>('/api/vendor/me'),
     logoutVendor: () => request<{ ok: boolean }>('/api/vendor/logout', { method: 'POST' }),
+    updateVendorMenuAvailability: (menuItemId: string, isAvailable: boolean) =>
+      request<{ menuItem: VendorProfile['menuItems'][number] }>(
+        `/api/vendor/menu-items/${encodeURIComponent(menuItemId)}/availability`,
+        { method: 'PATCH', body: JSON.stringify({ isAvailable }) },
+      ),
+    listVendorOrders: (from?: string) =>
+      request<{ orders: OutletOrderRecord[] }>(
+        `/api/vendor/orders${from ? `?from=${encodeURIComponent(from)}` : ''}`,
+      ),
+    getVendorReport: (from: string, to: string) =>
+      request<{ report: VendorReport }>(
+        `/api/vendor/reports?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+      ),
     createVendorMenuItem: (payload: CreateMenuItemRequest) =>
       request<{ menuItem: VendorProfile['menuItems'][number] }>('/api/vendor/menu-items', {
         method: 'POST',
@@ -90,6 +107,23 @@ export function createFoodCourtClient(
         { method: 'PATCH', body: JSON.stringify({ decision }) },
       ),
     logoutAdmin: () => request<{ ok: boolean }>('/api/admin/logout', { method: 'POST' }),
+    getAdminOverview: () => request<{ overview: AdminOverview }>('/api/admin/overview'),
+    requestCustomerOtp: (type: 'email' | 'mobile', contact: string) =>
+      request<{ ok: boolean; expiresInSeconds: number }>('/api/customer/otp/request', {
+        method: 'POST',
+        body: JSON.stringify({ type, contact }),
+      }),
+    verifyCustomerOtp: (type: 'email' | 'mobile', contact: string, code: string) =>
+      request<{ token: string; customer: CustomerIdentity }>('/api/customer/otp/verify', {
+        method: 'POST',
+        body: JSON.stringify({ type, contact, code }),
+      }),
+    getCustomer: () =>
+      request<{ customer: CustomerIdentity }>('/api/customer/me'),
+    logoutCustomer: () =>
+      request<{ ok: boolean }>('/api/customer/logout', { method: 'POST' }),
+    listCustomerOrders: () =>
+      request<{ orders: ParentOrder[] }>('/api/customer/orders'),
 
     exploreMall: (filters: ExploreFilters) => {
       const params = new URLSearchParams();

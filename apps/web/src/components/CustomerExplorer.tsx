@@ -31,6 +31,7 @@ import {
   type PaymentMethod,
 } from '@foodcourt/shared';
 import { apiClient } from '@/lib/client';
+import { getCustomerSession } from '@/lib/vendor-session';
 import { DietaryBadge } from './DietaryBadge';
 import { Navbar } from './Navbar';
 
@@ -45,6 +46,9 @@ const DIETARY_OPTIONS: Array<{ value: DietaryType; label: string }> = [
 export function CustomerExplorer() {
   const router = useRouter();
   const [malls, setMalls] = useState<Mall[]>([]);
+  const [nearbyMalls, setNearbyMalls] = useState<Mall[] | null>(null);
+  const [pincode, setPincode] = useState('');
+  const [locationError, setLocationError] = useState<string | null>(null);
   const [selectedMallId, setSelectedMallId] = useState<string>('mall-orion');
   const [explore, setExplore] = useState<ExploreResponse | null>(null);
   const [allOutletsForMall, setAllOutletsForMall] = useState<Outlet[]>([]);
@@ -63,8 +67,8 @@ export function CustomerExplorer() {
 
   // Multi-outlet Cart
   const [cart, setCart] = useState<CartItem[]>([]);
-  const [customerName, setCustomerName] = useState('Anshul Thakur');
-  const [customerPhone, setCustomerPhone] = useState('9876543210');
+  const [customerName, setCustomerName] = useState('');
+  const [verifiedContact, setVerifiedContact] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('UPI');
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
@@ -91,6 +95,13 @@ export function CustomerExplorer() {
       .catch((err) => {
         setError(err instanceof Error ? err.message : 'Failed to load malls');
       });
+  }, []);
+
+  useEffect(() => {
+    if (!getCustomerSession()) return;
+    apiClient.getCustomer()
+      .then(({ customer }) => setVerifiedContact(customer.email ?? customer.phone ?? 'Verified account'))
+      .catch(() => setVerifiedContact(''));
   }, []);
 
   // Load unfiltered outlets for outlet filter chip list when mall changes
@@ -164,6 +175,19 @@ export function CustomerExplorer() {
     setCart([]);
   }
 
+  async function findFoodCourts(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setLocationError(null);
+    try {
+      const { foodCourts } = await apiClient.listFoodCourtsByPincode(pincode.trim());
+      setNearbyMalls(foodCourts);
+      if (foodCourts[0]) handleMallChange(foodCourts[0].id);
+      else setLocationError('No food courts are listed for this pincode yet.');
+    } catch (err) {
+      setLocationError(err instanceof Error ? err.message : 'Unable to find food courts');
+    }
+  }
+
   function toggleString(list: string[], value: string, setter: (v: string[]) => void) {
     setter(
       list.includes(value) ? list.filter((x) => x !== value) : [...list, value],
@@ -233,13 +257,20 @@ export function CustomerExplorer() {
 
   async function handleCheckout() {
     if (cart.length === 0) return;
+    if (!customerName.trim()) {
+      setCheckoutError('Enter your name for order pickup.');
+      return;
+    }
+    if (!getCustomerSession()) {
+      router.push('/customer/login?next=%2Forder');
+      return;
+    }
     setCheckoutError(null);
     setCheckoutBusy(true);
     try {
       const response = await apiClient.checkout({
         mallId: selectedMallId,
         customerName,
-        customerPhone,
         paymentMethod,
         items: cart.map((c) => ({
           menuItemId: c.menuItem.id,
@@ -336,8 +367,16 @@ export function CustomerExplorer() {
               )}
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              {malls.map((mall) => {
+            <div className="flex flex-col items-start gap-2 lg:items-end">
+              <form onSubmit={findFoodCourts} className="flex gap-2">
+                <label className="sr-only" htmlFor="food-court-pincode">Find food courts by pincode</label>
+                <input id="food-court-pincode" inputMode="numeric" value={pincode} onChange={(event) => setPincode(event.target.value)} placeholder="Enter pincode" className="w-36 rounded-xl border border-white/20 bg-white/10 px-3 py-2.5 text-sm text-white placeholder:text-slate-300 outline-none focus:border-orange-400" required />
+                <button type="submit" className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-3 py-2.5 text-xs font-bold text-white hover:bg-orange-400"><MapPin className="h-4 w-4" /> Find nearby</button>
+                {nearbyMalls && <button type="button" onClick={() => { setNearbyMalls(null); setLocationError(null); }} className="rounded-xl bg-white/10 px-3 py-2.5 text-xs font-bold text-white">All</button>}
+              </form>
+              {locationError && <p role="status" className="text-xs text-orange-200">{locationError}</p>}
+              <div className="flex flex-wrap gap-2">
+              {(nearbyMalls ?? malls).map((mall) => {
                 const active = mall.id === selectedMallId;
                 return (
                   <button
@@ -355,6 +394,7 @@ export function CustomerExplorer() {
                   </button>
                 );
               })}
+              </div>
             </div>
           </div>
         </div>
@@ -888,21 +928,9 @@ export function CustomerExplorer() {
                       Pickup Contact
                     </div>
                     <div className="grid grid-cols-2 gap-2">
-                      <input
-                        type="text"
-                        value={customerName}
-                        onChange={(e) => setCustomerName(e.target.value)}
-                        placeholder="Your Name"
-                        className="rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-orange-500 focus:outline-none"
-                      />
-                      <input
-                        type="tel"
-                        value={customerPhone}
-                        onChange={(e) => setCustomerPhone(e.target.value)}
-                        placeholder="Phone"
-                        className="rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-orange-500 focus:outline-none"
-                      />
+                      <input type="text" value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="Your name" required className="rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-orange-500 focus:outline-none" />
                     </div>
+                    <p className="text-[11px] text-slate-500">{verifiedContact || 'Your verified email or mobile number will be used for pickup updates.'}</p>
                   </div>
 
                   {/* Payment Method */}
@@ -950,7 +978,7 @@ export function CustomerExplorer() {
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span>GST (5%)</span>
+                      <span>GST included in item prices</span>
                       <span>
                         {formatMoney(cartSummary.taxCents, explore?.mall.currency)}
                       </span>

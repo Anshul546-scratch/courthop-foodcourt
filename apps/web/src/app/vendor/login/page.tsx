@@ -40,8 +40,8 @@ export default function VendorLoginPage() {
             </span>
             <span className="text-lg font-extrabold tracking-tight text-slate-950">ShopHop</span>
           </Link>
-          <Link href="/" className="text-sm font-semibold text-slate-600 hover:text-slate-950">
-            Customer storefront
+          <Link href="/order" className="text-sm font-semibold text-slate-600 hover:text-slate-950">
+            Place your order
           </Link>
         </div>
       </header>
@@ -116,9 +116,6 @@ export default function VendorLoginPage() {
             <Link href="/vendor/apply" className="font-bold text-orange-700 hover:text-orange-800">
               Apply to list your outlet
             </Link>
-          </p>
-          <p className="mt-4 text-center text-xs text-slate-400">
-            <Link href="/admin/login" className="hover:text-slate-700">ShopHop admin</Link>
           </p>
         </section>
       </div>

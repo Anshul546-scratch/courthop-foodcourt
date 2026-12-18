@@ -83,6 +83,7 @@ function VendorDashboard({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [orderRange, setOrderRange] = useState<'today' | '30days'>('today');
 
   useEffect(() => {
     apiClient
@@ -184,9 +185,20 @@ function VendorDashboard({
     }
   }
 
+  const rangeOrders = useMemo(() => {
+    const now = new Date();
+    const start = new Date(now);
+    if (orderRange === 'today') start.setHours(0, 0, 0, 0);
+    else start.setDate(start.getDate() - 29);
+    return orders.filter((order) => {
+      const createdAt = new Date(order.createdAt);
+      return createdAt >= start && createdAt <= now;
+    });
+  }, [orders, orderRange]);
+
   const columns = useMemo(() => {
     const visibleOrders = search.trim()
-      ? orders.filter((order) => {
+      ? rangeOrders.filter((order) => {
           const query = search.trim().toLowerCase();
           return (
             order.pickupToken.toLowerCase().includes(query) ||
@@ -194,7 +206,7 @@ function VendorDashboard({
             order.items.some((item) => item.itemName.toLowerCase().includes(query))
           );
         })
-      : orders;
+      : rangeOrders;
 
     return {
       newOrders: visibleOrders.filter((o) => o.status === 'NEW'),
@@ -206,20 +218,22 @@ function VendorDashboard({
         (o) => o.status === 'COMPLETED' || o.status === 'REJECTED',
       ),
     };
-  }, [orders, search]);
+  }, [rangeOrders, search]);
 
-  const activeOrders = orders.filter(
+  const activeOrders = rangeOrders.filter(
     (order) =>
       order.status === 'NEW' ||
       order.status === 'ACCEPTED' ||
       order.status === 'PREPARING',
   );
-  const readyCount = orders.filter(
+  const readyCount = rangeOrders.filter(
     (order) => order.status === 'READY_FOR_PICKUP',
   ).length;
-  const todaysSales = orders
+  const todaysSales = rangeOrders
     .filter((order) => order.status !== 'REJECTED')
     .reduce((sum, order) => sum + order.subtotalCents, 0);
+  const pendingOrders = rangeOrders.filter((order) => !['COMPLETED', 'REJECTED'].includes(order.status));
+  const completedOrders = rangeOrders.filter((order) => order.status === 'COMPLETED');
 
   return (
     <div className="min-h-screen bg-slate-100">
@@ -353,6 +367,31 @@ function VendorDashboard({
             icon={<TrendingUp className="h-5 w-5" />}
             tone="violet"
           />
+        </div>
+
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <div><h2 className="text-base font-bold text-slate-950">Order history</h2><p className="text-xs text-slate-500">Today or the previous 30 days</p></div>
+          <div className="flex rounded-xl bg-white p-1 shadow-sm ring-1 ring-slate-200">
+            <button type="button" onClick={() => setOrderRange('today')} className={`rounded-lg px-3 py-2 text-xs font-bold ${orderRange === 'today' ? 'bg-orange-600 text-white' : 'text-slate-600'}`}>Today</button>
+            <button type="button" onClick={() => setOrderRange('30days')} className={`rounded-lg px-3 py-2 text-xs font-bold ${orderRange === '30days' ? 'bg-orange-600 text-white' : 'text-slate-600'}`}>Previous 30 days</button>
+          </div>
+        </div>
+        <div className="mb-5 grid gap-4 lg:grid-cols-2">
+          {[{ title: 'Pending orders', list: pendingOrders }, { title: 'Completed orders', list: completedOrders }].map(({ title, list }) => (
+            <section key={title} className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+              <header className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3"><h3 className="font-bold text-slate-900">{title}</h3><span className="text-right text-xs font-bold text-slate-600">{list.length} orders · {formatMoney(list.reduce((sum, order) => sum + order.subtotalCents, 0))}</span></header>
+              <div className="max-h-80 divide-y divide-slate-100 overflow-auto">
+                {list.length === 0 ? <p className="p-4 text-sm text-slate-500">No {title.toLowerCase()} in this period.</p> : list.map((order) => (
+                  <article key={order.id} className="px-4 py-3">
+                    <div className="flex justify-between gap-3"><p className="text-sm font-bold text-slate-900">#{order.pickupToken} · {order.customerName}</p><span className="text-sm font-bold">{formatMoney(order.subtotalCents)}</span></div>
+                    <p className="mt-1 text-[11px] text-slate-500">Order {order.id} · {order.status === 'COMPLETED' ? '' : `${Math.max(0, order.estimatedPrepMins - Math.floor((Date.now() - new Date(order.createdAt).getTime()) / 60000))} min left`}</p>
+                    <p className="mt-1 text-xs text-slate-600">{order.items.map((item) => `${item.quantity}× ${item.itemName}`).join(', ')}</p>
+                    <p className="mt-1 text-[11px] text-slate-400">{new Date(order.createdAt).toLocaleString()} · {order.status.replaceAll('_', ' ')}</p>
+                  </article>
+                ))}
+              </div>
+            </section>
+          ))}
         </div>
 
         <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

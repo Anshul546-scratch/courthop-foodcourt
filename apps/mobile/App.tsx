@@ -24,7 +24,7 @@ import {
   type ParentOrder,
   type PaymentMethod,
 } from '@foodcourt/shared';
-import { mobileApi } from './src/config';
+import { mobileApi, setMobileCustomerSession } from './src/config';
 
 type Tab = 'explore' | 'tray' | 'orders';
 
@@ -53,6 +53,12 @@ export default function App() {
     useState<CheckoutResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [paymentFeedback, setPaymentFeedback] = useState<string | null>(null);
+  const [customerToken, setCustomerToken] = useState<string | null>(null);
+  const [showCustomerLogin, setShowCustomerLogin] = useState(false);
+  const [loginType, setLoginType] = useState<'mobile' | 'email'>('mobile');
+  const [loginContact, setLoginContact] = useState('');
+  const [loginCode, setLoginCode] = useState('');
+  const [codeSent, setCodeSent] = useState(false);
 
   // Live Orders
   const [activeOrder, setActiveOrder] = useState<ParentOrder | null>(null);
@@ -165,6 +171,10 @@ export default function App() {
 
   async function startCheckout() {
     if (cart.length === 0) return;
+    if (!customerToken) {
+      setShowCustomerLogin(true);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -185,6 +195,28 @@ export default function App() {
       setError(err instanceof Error ? err.message : 'Checkout failed');
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function sendCustomerCode() {
+    try {
+      setError(null);
+      await mobileApi.requestCustomerOtp(loginType, loginContact);
+      setCodeSent(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send verification code');
+    }
+  }
+
+  async function verifyCustomerCode() {
+    try {
+      setError(null);
+      const { token } = await mobileApi.verifyCustomerOtp(loginType, loginContact, loginCode);
+      setMobileCustomerSession(token);
+      setCustomerToken(token);
+      setShowCustomerLogin(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to verify code');
     }
   }
 
@@ -644,6 +676,20 @@ export default function App() {
             >
               <Text style={styles.outletTagline}>Cancel</Text>
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+      <Modal visible={showCustomerLogin} transparent animationType="slide">
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={styles.sectionTitle}>Verify your account</Text>
+            <Text style={styles.outletTagline}>Sign in with email or mobile before placing an order.</Text>
+            {!codeSent && <View style={styles.dietRow}>
+              {(['mobile', 'email'] as const).map((type) => <TouchableOpacity key={type} onPress={() => setLoginType(type)} style={[styles.chip, loginType === type && styles.chipActive]}><Text style={[styles.chipText, loginType === type && styles.chipTextActive]}>{type === 'mobile' ? 'Mobile' : 'Email'}</Text></TouchableOpacity>)}
+            </View>}
+            <TextInput value={codeSent ? loginCode : loginContact} onChangeText={codeSent ? setLoginCode : setLoginContact} keyboardType={codeSent ? 'number-pad' : loginType === 'mobile' ? 'phone-pad' : 'email-address'} placeholder={codeSent ? '6-digit verification code' : loginType === 'mobile' ? '+919876543210' : 'you@example.com'} style={styles.searchInput} />
+            <TouchableOpacity onPress={codeSent ? verifyCustomerCode : sendCustomerCode} style={styles.payButton}><Text style={styles.payButtonText}>{codeSent ? 'Verify and continue' : 'Send verification code'}</Text></TouchableOpacity>
+            <TouchableOpacity onPress={() => setShowCustomerLogin(false)} style={{ marginTop: 12, alignItems: 'center' }}><Text style={styles.outletTagline}>Cancel</Text></TouchableOpacity>
           </View>
         </View>
       </Modal>
