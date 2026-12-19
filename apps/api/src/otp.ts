@@ -4,13 +4,19 @@ import { ServiceError } from './service.js';
 
 type ContactType = 'email' | 'mobile';
 
+export function isOtpTestMode(): boolean {
+  return process.env.SHOPHOP_OTP_TEST_MODE === 'true' && process.env.NODE_ENV !== 'production';
+}
+
 function hashCode(code: string): string {
-  const secret = process.env.SHOPHOP_OTP_SECRET;
+  const secret = process.env.SHOPHOP_OTP_SECRET ??
+    (isOtpTestMode() ? 'shophop-non-production-test-otp' : undefined);
   if (!secret) throw new ServiceError(503, 'Customer verification is not configured');
   return crypto.createHmac('sha256', secret).update(code).digest('hex');
 }
 
 async function deliverOtp(type: ContactType, contact: string, code: string): Promise<void> {
+  if (isOtpTestMode()) return;
   if (type === 'email') {
     const apiKey = process.env.SHOPHOP_EMAIL_API_KEY;
     const from = process.env.SHOPHOP_EMAIL_FROM;
@@ -82,15 +88,18 @@ export async function sendCustomerOtp(
     throw new ServiceError(429, 'Wait one minute before requesting another code.');
   }
 
-  const code = crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
+  const code = isOtpTestMode()
+    ? '123456'
+    : crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
   const id = crypto.randomUUID();
   const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
+  const codeHash = hashCode(code);
   await deliverOtp(type, contact, code);
   db.prepare(
     `INSERT INTO customer_otp_requests
      (id, contact_type, contact_value, code_hash, expires_at, sent_at)
      VALUES (?, ?, ?, ?, ?, ?)`,
-  ).run(id, type, contact, hashCode(code), expiresAt, now.toISOString());
+  ).run(id, type, contact, codeHash, expiresAt, now.toISOString());
 }
 
 export function verifyCustomerOtp(
@@ -103,13 +112,13 @@ export function verifyCustomerOtp(
     ? rawContact.trim().toLowerCase()
     : rawContact.trim().replace(/[\s()-]/g, '');
   const request = db.prepare(
-    `SELECT id, code_hash, expires_at, attempts FROM customer_otp_requests
-     WHERE contact_type = ? AND contact_value = ? AND verified_at IS NULL
-     ORDER BY sent_at DESC LIMIT 1`,
+    `SELECT id, code_hash, expires_at, attempts, verified_at FROM customer_otp_requests
+     WHERE contact_type = ? AND contact_value = ?
+     ORDER BY sent_at DESC, rowid DESC LIMIT 1`,
   ).get(type, contact) as
-    | { id: string; code_hash: string; expires_at: string; attempts: number }
+    | { id: string; code_hash: string; expires_at: string; attempts: number; verified_at: string | null }
     | undefined;
-  if (!request || Date.parse(request.expires_at) <= Date.now() || request.attempts >= 5 ||
+  if (!request || request.verified_at || Date.parse(request.expires_at) <= Date.now() || request.attempts >= 5 ||
       typeof code !== 'string' || !/^\d{6}$/.test(code)) {
     throw new ServiceError(400, 'Verification code is invalid or expired');
   }

@@ -37,7 +37,7 @@ export default function OrdersListPage() {
             </p>
           </div>
           <Link
-            href="/"
+            href="/order"
             className="rounded-xl bg-orange-600 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-700"
           >
             New Order

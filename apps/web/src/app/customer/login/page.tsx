@@ -21,8 +21,9 @@ export default function CustomerLoginPage() {
     setBusy(true);
     setError(null);
     try {
-      await apiClient.requestCustomerOtp(type, contact.trim());
+      const response = await apiClient.requestCustomerOtp(type, contact.trim());
       setSent(true);
+      if (response.testCode) setCode(response.testCode);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to send verification code');
     } finally {

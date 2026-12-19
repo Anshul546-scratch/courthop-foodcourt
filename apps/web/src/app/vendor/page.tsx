@@ -376,7 +376,7 @@ function VendorDashboard({
             <button type="button" onClick={() => setOrderRange('30days')} className={`rounded-lg px-3 py-2 text-xs font-bold ${orderRange === '30days' ? 'bg-orange-600 text-white' : 'text-slate-600'}`}>Previous 30 days</button>
           </div>
         </div>
-        <div className="mb-5 grid gap-4 lg:grid-cols-2">
+        <div className="mb-5 grid gap-4">
           {[{ title: 'Pending orders', list: pendingOrders }, { title: 'Completed orders', list: completedOrders }].map(({ title, list }) => (
             <section key={title} className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
               <header className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3"><h3 className="font-bold text-slate-900">{title}</h3><span className="text-right text-xs font-bold text-slate-600">{list.length} orders · {formatMoney(list.reduce((sum, order) => sum + order.subtotalCents, 0))}</span></header>

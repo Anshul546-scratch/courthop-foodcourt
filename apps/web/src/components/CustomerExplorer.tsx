@@ -80,6 +80,24 @@ export function CustomerExplorer() {
 
   const cartSummary = useMemo(() => summarizeCart(cart), [cart]);
 
+  useEffect(() => {
+    const saved = sessionStorage.getItem('shophop_checkout_draft');
+    if (!saved) return;
+    try {
+      const draft = JSON.parse(saved) as { mallId: string; cart: CartItem[]; customerName: string };
+      if (typeof draft.mallId !== 'string' || !Array.isArray(draft.cart) || typeof draft.customerName !== 'string') {
+        throw new Error('Invalid checkout draft');
+      }
+      setSelectedMallId(draft.mallId);
+      setCart(draft.cart);
+      setCustomerName(draft.customerName);
+      sessionStorage.removeItem('shophop_checkout_draft');
+    } catch {
+      setCheckoutError('Could not restore your previous cart. Please add the items again.');
+      sessionStorage.removeItem('shophop_checkout_draft');
+    }
+  }, []);
+
   // Load malls once
   useEffect(() => {
     apiClient
@@ -188,6 +206,28 @@ export function CustomerExplorer() {
     }
   }
 
+  function findNearestFoodCourts() {
+    setLocationError(null);
+    if (!navigator.geolocation) {
+      setLocationError('Location services are unavailable. Search by pincode instead.');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      async ({ coords }) => {
+        try {
+          const { foodCourts } = await apiClient.listNearbyFoodCourts(coords.latitude, coords.longitude);
+          setNearbyMalls(foodCourts);
+          if (foodCourts[0]) handleMallChange(foodCourts[0].id);
+          else setLocationError('No food courts have map locations yet. Search by pincode instead.');
+        } catch (err) {
+          setLocationError(err instanceof Error ? err.message : 'Unable to find nearby food courts');
+        }
+      },
+      () => setLocationError('Location access was denied or unavailable. Search by pincode instead.'),
+      { enableHighAccuracy: true, timeout: 10000 },
+    );
+  }
+
   function toggleString(list: string[], value: string, setter: (v: string[]) => void) {
     setter(
       list.includes(value) ? list.filter((x) => x !== value) : [...list, value],
@@ -262,6 +302,14 @@ export function CustomerExplorer() {
       return;
     }
     if (!getCustomerSession()) {
+      try {
+        sessionStorage.setItem('shophop_checkout_draft', JSON.stringify({
+          mallId: selectedMallId, cart, customerName,
+        }));
+      } catch {
+        setCheckoutError('Unable to save your cart for sign-in. Please check browser storage settings.');
+        return;
+      }
       router.push('/customer/login?next=%2Forder');
       return;
     }
@@ -371,9 +419,10 @@ export function CustomerExplorer() {
               <form onSubmit={findFoodCourts} className="flex gap-2">
                 <label className="sr-only" htmlFor="food-court-pincode">Find food courts by pincode</label>
                 <input id="food-court-pincode" inputMode="numeric" value={pincode} onChange={(event) => setPincode(event.target.value)} placeholder="Enter pincode" className="w-36 rounded-xl border border-white/20 bg-white/10 px-3 py-2.5 text-sm text-white placeholder:text-slate-300 outline-none focus:border-orange-400" required />
-                <button type="submit" className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-3 py-2.5 text-xs font-bold text-white hover:bg-orange-400"><MapPin className="h-4 w-4" /> Find nearby</button>
+                <button type="submit" className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-3 py-2.5 text-xs font-bold text-white hover:bg-orange-400"><MapPin className="h-4 w-4" /> Find by pincode</button>
                 {nearbyMalls && <button type="button" onClick={() => { setNearbyMalls(null); setLocationError(null); }} className="rounded-xl bg-white/10 px-3 py-2.5 text-xs font-bold text-white">All</button>}
               </form>
+              <button type="button" onClick={findNearestFoodCourts} className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 px-3 py-2 text-xs font-bold text-white hover:bg-white/10"><MapPin className="h-4 w-4" /> Use my location</button>
               {locationError && <p role="status" className="text-xs text-orange-200">{locationError}</p>}
               <div className="flex flex-wrap gap-2">
               {(nearbyMalls ?? malls).map((mall) => {
@@ -390,7 +439,7 @@ export function CustomerExplorer() {
                     }`}
                   >
                     <div className="text-sm font-semibold">{mall.name}</div>
-                    <div className="text-xs opacity-80">{mall.city}</div>
+                    <div className="text-xs opacity-80">{mall.city}{typeof mall.distanceKm === 'number' ? ` · ${mall.distanceKm} km` : ''}</div>
                   </button>
                 );
               })}
@@ -698,6 +747,7 @@ export function CustomerExplorer() {
                               <h3 className="text-sm font-bold text-slate-900 sm:text-base">
                                 {item.name}
                               </h3>
+                              {item.imageUrl && <img src={item.imageUrl} alt={item.name} loading="lazy" className="mt-2 h-28 w-full rounded-lg object-cover sm:max-w-xs" />}
                               <p className="text-xs text-slate-500 sm:text-sm">
                                 {item.description}
                               </p>
@@ -708,7 +758,9 @@ export function CustomerExplorer() {
                                 {formatMoney(item.priceCents, explore.mall.currency)}
                               </span>
 
-                              {qty === 0 ? (
+                              {!item.isAvailable ? (
+                                <span className="text-xs font-bold text-rose-700">Out of stock</span>
+                              ) : qty === 0 ? (
                                 <button
                                   type="button"
                                   disabled={!outlet.isOpen}
@@ -772,6 +824,7 @@ export function CustomerExplorer() {
                         <h3 className="mt-2.5 text-base font-bold text-slate-900">
                           {item.name}
                         </h3>
+                        {item.imageUrl && <img src={item.imageUrl} alt={item.name} loading="lazy" className="mt-2 h-36 w-full rounded-lg object-cover" />}
                         <p className="mt-1 text-xs text-slate-500">
                           {item.description}
                         </p>
@@ -787,7 +840,9 @@ export function CustomerExplorer() {
                           </div>
                         </div>
 
-                        {qty === 0 ? (
+                        {!item.isAvailable ? (
+                          <span className="text-xs font-bold text-rose-700">Out of stock</span>
+                        ) : qty === 0 ? (
                           <button
                             type="button"
                             disabled={!outlet.isOpen}

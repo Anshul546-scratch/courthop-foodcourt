@@ -40,7 +40,7 @@ export function clearCustomerSession(): void {
 
 export function getAuthToken(path?: string): string | null {
   if (typeof window === 'undefined') return null;
-  if (path?.startsWith('/api/customer/') || path === '/api/orders/checkout') {
+  if (path?.startsWith('/api/customer/') || path?.startsWith('/api/orders') || path?.startsWith('/api/payments/')) {
     return getCustomerSession();
   }
   if (path?.startsWith('/api/vendor/')) return getVendorSession();

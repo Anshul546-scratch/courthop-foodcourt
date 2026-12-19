@@ -32,6 +32,15 @@ import { hashPassword, issueSession, verifyPassword } from './auth.js';
 const TAX_RATE = 0.05;
 const PLATFORM_FEE_CENTS = 1500;
 
+function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const radians = (degrees: number) => degrees * Math.PI / 180;
+  const dLat = radians(lat2 - lat1);
+  const dLon = radians(lon2 - lon1);
+  const a = Math.sin(dLat / 2) ** 2 +
+    Math.cos(radians(lat1)) * Math.cos(radians(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
 const ALLOWED_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   NEW: ['ACCEPTED', 'PREPARING', 'REJECTED'],
   ACCEPTED: ['PREPARING', 'READY_FOR_PICKUP', 'REJECTED'],
@@ -72,7 +81,7 @@ export class FoodCourtService {
 
   listMalls(): Mall[] {
     const rows = this.db
-      .prepare('SELECT id, name, city, pincode, address, floor_summary, open_hours, currency FROM malls ORDER BY name')
+      .prepare('SELECT id, name, city, pincode, address, floor_summary, open_hours, currency, latitude, longitude FROM malls ORDER BY name')
       .all() as Array<{
       id: string;
       name: string;
@@ -82,6 +91,8 @@ export class FoodCourtService {
       floor_summary: string;
       open_hours: string;
       currency: string;
+      latitude: number | null;
+      longitude: number | null;
     }>;
 
     return rows.map((r) => ({
@@ -93,12 +104,29 @@ export class FoodCourtService {
       floorSummary: r.floor_summary,
       openHours: r.open_hours,
       currency: r.currency,
+      latitude: r.latitude,
+      longitude: r.longitude,
     }));
+  }
+
+  listNearbyFoodCourts(latitude: number, longitude: number): Array<Mall & { distanceKm: number }> {
+    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+        !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+      throw new ServiceError(400, 'A valid latitude and longitude are required');
+    }
+    return this.listMalls()
+      .filter((mall): mall is Mall & { latitude: number; longitude: number } =>
+        typeof mall.latitude === 'number' && typeof mall.longitude === 'number')
+      .map((mall) => ({
+        ...mall,
+        distanceKm: Math.round(haversineKm(latitude, longitude, mall.latitude, mall.longitude) * 10) / 10,
+      }))
+      .sort((a, b) => a.distanceKm - b.distanceKm);
   }
 
   exploreMall(filters: ExploreFilters): ExploreResponse {
     const mallRow = this.db
-      .prepare('SELECT id, name, city, pincode, address, floor_summary, open_hours, currency FROM malls WHERE id = ?')
+      .prepare('SELECT id, name, city, pincode, address, floor_summary, open_hours, currency, latitude, longitude FROM malls WHERE id = ?')
       .get(filters.mallId) as
       | {
           id: string;
@@ -109,6 +137,8 @@ export class FoodCourtService {
           floor_summary: string;
           open_hours: string;
           currency: string;
+          latitude: number | null;
+          longitude: number | null;
         }
       | undefined;
 
@@ -125,11 +155,14 @@ export class FoodCourtService {
       floorSummary: mallRow.floor_summary,
       openHours: mallRow.open_hours,
       currency: mallRow.currency,
+      latitude: mallRow.latitude,
+      longitude: mallRow.longitude,
     };
 
     const outletRows = this.db
       .prepare(
         `SELECT id, mall_id, name, address, slug, stall_code, tagline, cuisines_json,
+                cuisine_subcategories_json,
                 rating, review_count, avg_prep_mins, is_open, banner_color, emoji
          FROM outlets WHERE mall_id = ? ORDER BY stall_code`,
       )
@@ -142,6 +175,7 @@ export class FoodCourtService {
       stall_code: string;
       tagline: string;
       cuisines_json: string;
+      cuisine_subcategories_json: string;
       rating: number;
       review_count: number;
       avg_prep_mins: number;
@@ -159,6 +193,7 @@ export class FoodCourtService {
       stallCode: o.stall_code,
       tagline: o.tagline,
       cuisines: JSON.parse(o.cuisines_json) as string[],
+      cuisineSubcategories: JSON.parse(o.cuisine_subcategories_json) as Record<string, string[]>,
       rating: o.rating,
       reviewCount: o.review_count,
       avgPrepMins: o.avg_prep_mins,
@@ -174,7 +209,7 @@ export class FoodCourtService {
                 m.image_url, m.ingredients_json, m.allergens_json
          FROM menu_items m
          JOIN outlets o ON o.id = m.outlet_id
-         WHERE o.mall_id = ? AND m.is_available = 1
+         WHERE o.mall_id = ?
          ORDER BY m.is_bestseller DESC, m.name`,
       )
       .all(filters.mallId) as Array<{
@@ -625,7 +660,8 @@ export class FoodCourtService {
     if (!exists) {
       throw new ServiceError(404, 'Outlet not found');
     }
-    return this.queryOutletOrders('oo.outlet_id = ?', outletId);
+    const earliest = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    return this.queryOutletOrders('oo.outlet_id = ? AND oo.created_at >= ?', outletId, earliest);
   }
 
   updateOutletOrderStatus(
@@ -709,12 +745,32 @@ export class FoodCourtService {
       typeof input.newFoodCourtName === 'string' ? input.newFoodCourtName.trim() : '';
     const newFoodCourtAddress =
       typeof input.newFoodCourtAddress === 'string' ? input.newFoodCourtAddress.trim() : '';
+    const newFoodCourtLatitude = input.newFoodCourtLatitude;
+    const newFoodCourtLongitude = input.newFoodCourtLongitude;
     if (!Array.isArray(input.cuisines) || input.cuisines.some((cuisine) => typeof cuisine !== 'string')) {
       throw new ServiceError(400, 'Cuisines must be a list of names');
     }
     const cuisines = Array.isArray(input.cuisines)
       ? [...new Set(input.cuisines.map((cuisine) => cuisine.trim()).filter(Boolean))]
       : [];
+    const subcategories = input.cuisineSubcategories ?? {};
+    if (!subcategories || typeof subcategories !== 'object' || Array.isArray(subcategories)) {
+      throw new ServiceError(400, 'Cuisine subcategories must be grouped by cuisine');
+    }
+    const cuisineSubcategories: Record<string, string[]> = {};
+    for (const [cuisine, values] of Object.entries(subcategories)) {
+      if (!cuisines.some((entry) => entry.toLowerCase() === cuisine.toLowerCase()) ||
+          !Array.isArray(values) || values.length > 20 ||
+          values.some((value) => typeof value !== 'string' || value.trim().length > 40)) {
+        throw new ServiceError(400, 'Cuisine subcategories must reference a cuisine and contain valid names');
+      }
+      cuisineSubcategories[cuisine] = [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+    }
+    if ((newFoodCourtLatitude !== undefined || newFoodCourtLongitude !== undefined) &&
+        (!Number.isFinite(newFoodCourtLatitude) || newFoodCourtLatitude! < -90 || newFoodCourtLatitude! > 90 ||
+         !Number.isFinite(newFoodCourtLongitude) || newFoodCourtLongitude! < -180 || newFoodCourtLongitude! > 180)) {
+      throw new ServiceError(400, 'Food court coordinates must include a valid latitude and longitude');
+    }
 
     if (!outletName || !outletAddress || !city || !/^\d{6}$/.test(pincode ?? '')) {
       throw new ServiceError(400, 'Outlet name, address, city, and a valid 6-digit pincode are required');
@@ -725,8 +781,11 @@ export class FoodCourtService {
     if (typeof input.password !== 'string' || input.password.length < 10 || input.password.length > 128) {
       throw new ServiceError(400, 'Password must be between 10 and 128 characters');
     }
-    if (!input.contactName?.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email ?? '') ||
-        !/^\+?[0-9\s()-]{8,18}$/.test(input.phone ?? '')) {
+    const phoneDigits = typeof input.phone === 'string' ? input.phone.replace(/\D/g, '') : '';
+    if (!input.contactName?.trim() || input.contactName.trim().length > 80 ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email ?? '') ||
+        !/^\+?[0-9\s()-]{8,18}$/.test(input.phone ?? '') ||
+        phoneDigits.length < 8 || phoneDigits.length > 15) {
       throw new ServiceError(400, 'Contact name, valid email, and mobile number are required');
     }
     if (cuisines.length === 0 || cuisines.length > 12 || cuisines.some((cuisine) => cuisine.length > 40)) {
@@ -760,10 +819,11 @@ export class FoodCourtService {
     this.db.prepare(
       `INSERT INTO vendor_applications (
         id, outlet_name, outlet_address, pincode, city, mall_id,
-        new_food_court_name, new_food_court_address, cuisines_json,
+        new_food_court_name, new_food_court_address, new_food_court_latitude,
+        new_food_court_longitude, cuisines_json, cuisine_subcategories_json,
         contact_name, email, phone, login_id, password_hash, password_salt,
         status, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)`,
     ).run(
       id,
       outletName,
@@ -773,7 +833,10 @@ export class FoodCourtService {
       mallId,
       newFoodCourtName || null,
       newFoodCourtAddress || null,
+      newFoodCourtLatitude ?? null,
+      newFoodCourtLongitude ?? null,
       JSON.stringify(cuisines),
+      JSON.stringify(cuisineSubcategories),
       input.contactName.trim(),
       input.email.trim().toLowerCase(),
       input.phone.trim(),
@@ -785,10 +848,9 @@ export class FoodCourtService {
     return this.getVendorApplication(id);
   }
 
-  loginVendor(loginId: string, password: string): {
-    token: string;
-    profile: VendorProfile;
-  } {
+  loginVendor(loginId: string, password: string):
+    | { token: string; status: 'PENDING'; profile: null }
+    | { token: string; status: 'APPROVED'; profile: VendorProfile } {
     const normalizedLoginId =
       typeof loginId === 'string' ? loginId.trim().toLowerCase() : '';
     if (!normalizedLoginId || typeof password !== 'string' || password.length === 0) {
@@ -804,14 +866,18 @@ export class FoodCourtService {
       | undefined;
     if (!account) {
       const application = this.db.prepare(
-        `SELECT password_hash, password_salt, status FROM vendor_applications
+        `SELECT id, password_hash, password_salt, status FROM vendor_applications
          WHERE login_id = ? COLLATE NOCASE`,
       ).get(normalizedLoginId) as
-        | { password_hash: string; password_salt: string; status: VendorApplication['status'] }
+        | { id: string; password_hash: string; password_salt: string; status: VendorApplication['status'] }
         | undefined;
       if (application && verifyPassword(password, application.password_hash, application.password_salt)) {
         if (application.status === 'PENDING') {
-          throw new ServiceError(403, 'Your outlet application is pending admin approval');
+          return {
+            token: issueSession(this.db, 'VENDOR_PENDING', application.id),
+            status: 'PENDING',
+            profile: null,
+          };
         }
         if (application.status === 'REJECTED') {
           throw new ServiceError(403, 'Your outlet application was not approved');
@@ -823,27 +889,29 @@ export class FoodCourtService {
       throw new ServiceError(401, 'Invalid login ID or password');
     }
     const token = issueSession(this.db, 'VENDOR', account.outlet_id);
-    return { token, profile: this.getVendorProfile(account.outlet_id, account.login_id) };
+    return { token, status: 'APPROVED', profile: this.getVendorProfile(account.outlet_id, account.login_id) };
   }
 
   getVendorProfile(outletId: string, loginId: string): VendorProfile {
     const row = this.db
       .prepare(
         `SELECT o.id, o.mall_id, o.name, o.address, o.slug, o.stall_code,
-                o.tagline, o.cuisines_json, o.rating, o.review_count,
+                o.tagline, o.cuisines_json, o.cuisine_subcategories_json, o.rating, o.review_count,
                 o.avg_prep_mins, o.is_open, o.banner_color, o.emoji,
                 m.name AS mall_name, m.city, m.pincode, m.address AS mall_address,
-                m.floor_summary, m.open_hours, m.currency
+                m.floor_summary, m.open_hours, m.currency,
+                m.latitude AS mall_latitude, m.longitude AS mall_longitude
          FROM outlets o JOIN malls m ON m.id = o.mall_id WHERE o.id = ?`,
       )
       .get(outletId) as
       | {
           id: string; mall_id: string; name: string; address: string; slug: string;
-          stall_code: string; tagline: string; cuisines_json: string; rating: number;
+          stall_code: string; tagline: string; cuisines_json: string; cuisine_subcategories_json: string; rating: number;
           review_count: number; avg_prep_mins: number; is_open: number;
           banner_color: string; emoji: string; mall_name: string; city: string;
           pincode: string; mall_address: string; floor_summary: string;
           open_hours: string; currency: string;
+          mall_latitude: number | null; mall_longitude: number | null;
         }
       | undefined;
     if (!row) throw new ServiceError(404, 'Vendor outlet not found');
@@ -871,6 +939,7 @@ export class FoodCourtService {
         stallCode: row.stall_code,
         tagline: row.tagline,
         cuisines: JSON.parse(row.cuisines_json) as string[],
+        cuisineSubcategories: JSON.parse(row.cuisine_subcategories_json) as Record<string, string[]>,
         rating: row.rating,
         reviewCount: row.review_count,
         avgPrepMins: row.avg_prep_mins,
@@ -887,6 +956,8 @@ export class FoodCourtService {
         floorSummary: row.floor_summary,
         openHours: row.open_hours,
         currency: row.currency,
+        latitude: row.mall_latitude,
+        longitude: row.mall_longitude,
       },
       menuItems: menuItems.map((item) => ({
         id: item.id,
@@ -916,20 +987,23 @@ export class FoodCourtService {
       throw new ServiceError(400, 'Dish fields must be text');
     }
     const name = item.name?.trim();
+    const description = item.description?.trim();
     const category = item.category?.trim();
     const cuisine = item.cuisine?.trim();
     const ingredients = item.ingredients ?? [];
     const allergens = item.allergens ?? [];
-    if (!name || name.length > 80 || !category || category.length > 50 ||
+    if (!name || name.length > 80 || !description || description.length > 300 ||
+        !category || category.length > 50 ||
         !cuisine || cuisine.length > 40 || !Number.isInteger(item.priceCents) ||
         item.priceCents < 1 || !Number.isInteger(item.prepMins) ||
         item.prepMins < 1 || item.prepMins > 240 ||
         !['VEG', 'NON_VEG', 'VEGAN'].includes(item.dietaryType) ||
         !Array.isArray(ingredients) || !Array.isArray(allergens) ||
+        !ingredients.some((entry) => typeof entry === 'string' && entry.trim().length > 0) ||
         ingredients.some((entry) => typeof entry !== 'string' || entry.length > 80) ||
         allergens.some((entry) => typeof entry !== 'string' || entry.length > 40) ||
         (item.imageUrl !== undefined && (typeof item.imageUrl !== 'string' || item.imageUrl.length > 2048))) {
-      throw new ServiceError(400, 'Provide a valid dish name, category, cuisine, dietary type, price, and prep time');
+      throw new ServiceError(400, 'Provide a valid dish name, description, at least one ingredient, category, cuisine, dietary type, price, and prep time');
     }
     const outlet = this.db
       .prepare('SELECT cuisines_json FROM outlets WHERE id = ?')
@@ -942,7 +1016,6 @@ export class FoodCourtService {
         .run(JSON.stringify(cuisines), outletId);
     }
     const id = `item_${crypto.randomBytes(8).toString('hex')}`;
-    const description = item.description?.trim() ?? '';
     this.db.prepare(
       `INSERT INTO menu_items (
         id, outlet_id, name, description, category, cuisine, dietary_type,
@@ -995,9 +1068,9 @@ export class FoodCourtService {
     if (from && !Number.isFinite(Date.parse(from))) {
       throw new ServiceError(400, 'Invalid order date');
     }
-    return from
-      ? this.queryOutletOrders('oo.outlet_id = ? AND oo.created_at >= ?', outletId, from)
-      : this.getOutletOrderBook(outletId);
+    const earliest = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const start = from && Date.parse(from) > Date.parse(earliest) ? new Date(from).toISOString() : earliest;
+    return this.queryOutletOrders('oo.outlet_id = ? AND oo.created_at >= ?', outletId, start);
   }
 
   getVendorReport(outletId: string, from: string, to: string): VendorReport {
@@ -1007,6 +1080,7 @@ export class FoodCourtService {
         end - start > 366 * 24 * 60 * 60 * 1000) {
       throw new ServiceError(400, 'Select a valid report period of up to 366 days');
     }
+
     const startIso = new Date(start).toISOString();
     const endIso = new Date(end).toISOString();
     const row = this.db.prepare(
@@ -1038,17 +1112,21 @@ export class FoodCourtService {
     };
   }
 
-  getVendorMenuSuggestions(outletId: string): { cuisines: string[]; ingredients: string[] } {
-    const outlet = this.db.prepare('SELECT mall_id FROM outlets WHERE id = ?')
-      .get(outletId) as { mall_id: string } | undefined;
-    if (!outlet) throw new ServiceError(404, 'Outlet not found');
+  listVendorReportOrders(outletId: string, from: string, to: string): OutletOrderRecord[] {
+    const report = this.getVendorReport(outletId, from, to);
+    return this.queryOutletOrders(
+      'oo.outlet_id = ? AND oo.created_at >= ? AND oo.created_at <= ?',
+      outletId, report.from, report.to,
+    );
+  }
+
+  getVendorMenuSuggestions(): { cuisines: string[]; ingredients: string[] } {
     const cuisineRows = this.db.prepare(
-      'SELECT cuisines_json FROM outlets WHERE mall_id = ?',
-    ).all(outlet.mall_id) as Array<{ cuisines_json: string }>;
+      'SELECT cuisines_json FROM outlets',
+    ).all() as Array<{ cuisines_json: string }>;
     const ingredientRows = this.db.prepare(
-      `SELECT mi.ingredients_json FROM menu_items mi
-       JOIN outlets o ON o.id = mi.outlet_id WHERE o.mall_id = ?`,
-    ).all(outlet.mall_id) as Array<{ ingredients_json: string }>;
+      'SELECT ingredients_json FROM menu_items',
+    ).all() as Array<{ ingredients_json: string }>;
     return {
       cuisines: [...new Set(cuisineRows.flatMap((row) => JSON.parse(row.cuisines_json) as string[]))]
         .sort((a, b) => a.localeCompare(b)),
@@ -1097,6 +1175,40 @@ export class FoodCourtService {
     return rows.map(({ id }) => this.getOrder(id));
   }
 
+  assertCustomerOrder(customerId: string, orderId: string): void {
+    const order = this.db.prepare('SELECT id FROM orders WHERE id = ? AND customer_id = ?')
+      .get(orderId, customerId);
+    if (!order) throw new ServiceError(404, 'Order not found');
+  }
+
+  assertCustomerPayment(customerId: string, paymentId: unknown): void {
+    if (typeof paymentId !== 'string') throw new ServiceError(400, 'Payment ID is required');
+    const payment = this.db.prepare(
+      `SELECT p.id FROM payments p JOIN orders o ON o.id = p.parent_order_id
+       WHERE p.id = ? AND o.customer_id = ?`,
+    ).get(paymentId, customerId);
+    if (!payment) throw new ServiceError(404, 'Payment not found');
+  }
+
+  createCustomerStreamToken(customerId: string, orderId: string): string {
+    this.assertCustomerOrder(customerId, orderId);
+    this.db.prepare('DELETE FROM customer_stream_tokens WHERE expires_at <= ?')
+      .run(new Date().toISOString());
+    const token = crypto.randomBytes(32).toString('base64url');
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    this.db.prepare(
+      'INSERT INTO customer_stream_tokens (token_hash, order_id, expires_at) VALUES (?, ?, ?)',
+    ).run(hash, orderId, new Date(Date.now() + 60 * 60 * 1000).toISOString());
+    return token;
+  }
+
+  isCustomerStreamTokenValid(orderId: string, token: string): boolean {
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    return Boolean(this.db.prepare(
+      'SELECT 1 FROM customer_stream_tokens WHERE token_hash = ? AND order_id = ? AND expires_at > ?',
+    ).get(hash, orderId, new Date().toISOString()));
+  }
+
   createVendorStreamToken(outletId: string): string {
     this.db.prepare('DELETE FROM vendor_stream_tokens WHERE expires_at <= ?')
       .run(new Date().toISOString());
@@ -1122,7 +1234,8 @@ export class FoodCourtService {
     const rows = this.db.prepare(
       `SELECT a.id, a.outlet_name, a.outlet_address, a.pincode, a.city, a.mall_id,
               m.name AS food_court_name, a.new_food_court_name, a.new_food_court_address,
-              a.cuisines_json, a.contact_name, a.email, a.phone, a.login_id,
+              a.new_food_court_latitude, a.new_food_court_longitude,
+              a.cuisines_json, a.cuisine_subcategories_json, a.contact_name, a.email, a.phone, a.login_id,
               a.status, a.created_at
        FROM vendor_applications a LEFT JOIN malls m ON m.id = a.mall_id
        ORDER BY CASE a.status WHEN 'PENDING' THEN 0 ELSE 1 END, a.created_at DESC`,
@@ -1130,7 +1243,9 @@ export class FoodCourtService {
       id: string; outlet_name: string; outlet_address: string; pincode: string;
       city: string; mall_id: string | null; food_court_name: string | null;
       new_food_court_name: string | null; new_food_court_address: string | null;
-      cuisines_json: string; contact_name: string; email: string; phone: string;
+      new_food_court_latitude: number | null; new_food_court_longitude: number | null;
+      cuisines_json: string; cuisine_subcategories_json: string;
+      contact_name: string; email: string; phone: string;
       login_id: string; status: VendorApplication['status']; created_at: string;
     }>;
     return rows.map((row) => ({
@@ -1143,7 +1258,10 @@ export class FoodCourtService {
       foodCourtName: row.food_court_name,
       newFoodCourtName: row.new_food_court_name,
       newFoodCourtAddress: row.new_food_court_address,
+      newFoodCourtLatitude: row.new_food_court_latitude,
+      newFoodCourtLongitude: row.new_food_court_longitude,
       cuisines: JSON.parse(row.cuisines_json) as string[],
+      cuisineSubcategories: JSON.parse(row.cuisine_subcategories_json) as Record<string, string[]>,
       contactName: row.contact_name,
       email: row.email,
       phone: row.phone,
@@ -1156,14 +1274,18 @@ export class FoodCourtService {
   decideVendorApplication(applicationId: string, decision: 'APPROVED' | 'REJECTED'): VendorApplication {
     const application = this.db.prepare(
       `SELECT id, outlet_name, outlet_address, pincode, city, mall_id,
-              new_food_court_name, new_food_court_address, cuisines_json,
+              new_food_court_name, new_food_court_address,
+              new_food_court_latitude, new_food_court_longitude,
+              cuisines_json, cuisine_subcategories_json,
               login_id, password_hash, password_salt, status
        FROM vendor_applications WHERE id = ?`,
     ).get(applicationId) as
       | {
           id: string; outlet_name: string; outlet_address: string; pincode: string;
           city: string; mall_id: string | null; new_food_court_name: string | null;
-          new_food_court_address: string | null; cuisines_json: string;
+          new_food_court_address: string | null; new_food_court_latitude: number | null;
+          new_food_court_longitude: number | null; cuisines_json: string;
+          cuisine_subcategories_json: string;
           login_id: string; password_hash: string; password_salt: string;
           status: VendorApplication['status'];
         }
@@ -1187,8 +1309,9 @@ export class FoodCourtService {
           const address = application.new_food_court_address ?? '';
           this.db.prepare(
             `INSERT INTO malls (
-              id, name, city, pincode, address, floor_summary, open_hours, currency
-            ) VALUES (?, ?, ?, ?, ?, ?, '10:00 AM – 11:00 PM', 'INR')`,
+              id, name, city, pincode, address, floor_summary, open_hours, currency,
+              latitude, longitude
+            ) VALUES (?, ?, ?, ?, ?, ?, '10:00 AM – 11:00 PM', 'INR', ?, ?)`,
           ).run(
             mallId,
             application.new_food_court_name,
@@ -1196,6 +1319,8 @@ export class FoodCourtService {
             application.pincode,
             address,
             address,
+            application.new_food_court_latitude,
+            application.new_food_court_longitude,
           );
         }
         const outletId = `out_${crypto.randomBytes(8).toString('hex')}`;
@@ -1204,8 +1329,9 @@ export class FoodCourtService {
         this.db.prepare(
           `INSERT INTO outlets (
             id, mall_id, name, address, slug, stall_code, tagline, cuisines_json,
+            cuisine_subcategories_json,
             rating, review_count, avg_prep_mins, is_open, banner_color, emoji
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 15, 0, '#EA580C', '🍽️')`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 15, 0, '#EA580C', '🍽️')`,
         ).run(
           outletId,
           mallId,
@@ -1215,6 +1341,7 @@ export class FoodCourtService {
           `SH-${suffix}`,
           'New ShopHop outlet',
           application.cuisines_json,
+          application.cuisine_subcategories_json,
         );
         this.db.prepare(
           'INSERT INTO token_counters (outlet_id, next_seq) VALUES (?, 101)',

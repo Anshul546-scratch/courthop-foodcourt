@@ -23,7 +23,7 @@ export function constantTimeEqual(left: string, right: string): boolean {
 
 export function issueSession(
   db: DatabaseSync,
-  userType: 'VENDOR' | 'ADMIN',
+  userType: 'VENDOR' | 'VENDOR_PENDING' | 'ADMIN',
   subjectId: string,
 ): string {
   db.prepare('DELETE FROM auth_sessions WHERE expires_at <= ?').run(new Date().toISOString());
@@ -40,7 +40,7 @@ export function issueSession(
 export function resolveSession(
   db: DatabaseSync,
   token: string,
-  userType: 'VENDOR' | 'ADMIN',
+  userType: 'VENDOR' | 'VENDOR_PENDING' | 'ADMIN',
 ): string | undefined {
   const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
   const row = db

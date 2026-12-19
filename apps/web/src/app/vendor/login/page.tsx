@@ -19,10 +19,10 @@ export default function VendorLoginPage() {
     setError(null);
     setBusy(true);
     try {
-      const { token } = await apiClient.loginVendor(loginId, password);
+      const { token, status } = await apiClient.loginVendor(loginId, password);
       clearAdminSession();
       setVendorSession(token);
-      router.replace('/vendor');
+      router.replace(status === 'PENDING' ? '/vendor/pending' : '/vendor');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in');
     } finally {
@@ -69,7 +69,7 @@ export default function VendorLoginPage() {
           <p className="text-sm font-bold text-orange-700">VENDOR PORTAL</p>
           <h2 className="mt-2 text-3xl font-black tracking-tight text-slate-950">Welcome back</h2>
           <p className="mt-2 text-sm leading-6 text-slate-500">
-            Sign in with your outlet’s approved login ID and password.
+            Sign in with the login ID and password you created for your outlet.
           </p>
 
           <form onSubmit={handleSubmit} className="mt-7 space-y-4">
@@ -112,9 +112,9 @@ export default function VendorLoginPage() {
           </form>
 
           <p className="mt-6 border-t border-slate-100 pt-5 text-center text-sm text-slate-500">
-            New to ShopHop?{' '}
+            Creating an outlet?{' '}
             <Link href="/vendor/apply" className="font-bold text-orange-700 hover:text-orange-800">
-              Apply to list your outlet
+              Create your outlet
             </Link>
           </p>
         </section>

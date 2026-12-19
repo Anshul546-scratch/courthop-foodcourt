@@ -9,6 +9,8 @@ import type { CreateMenuItemRequest, DietaryType, MenuItem, VendorProfile } from
 import { formatMoney } from '@foodcourt/shared';
 import { apiClient } from '@/lib/client';
 import { getVendorSession } from '@/lib/vendor-session';
+import { Navbar } from '@/components/Navbar';
+import { getApiBaseUrl } from '@/lib/client';
 
 export default function VendorMenuPage() {
   const router = useRouter();
@@ -26,7 +28,9 @@ export default function VendorMenuPage() {
   const [price, setPrice] = useState('');
   const [prepMins, setPrepMins] = useState('10');
   const [imageUrl, setImageUrl] = useState('');
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [ingredients, setIngredients] = useState('');
+  const [ingredientOptions, setIngredientOptions] = useState<string[]>([]);
   const [allergens, setAllergens] = useState<string[]>([]);
   const allergenOptions = ['eggs', 'dairy', 'peanuts', 'nuts', 'shellfish', 'wheat', 'soy', 'butter'];
 
@@ -42,6 +46,9 @@ export default function VendorMenuPage() {
         setItems(result.menuItems);
       })
       .catch((err) => setError(err instanceof Error ? err.message : 'Unable to load menu'));
+    apiClient.getVendorMenuSuggestions()
+      .then(({ ingredients: results }) => setIngredientOptions(results))
+      .catch((err) => setError(err instanceof Error ? err.message : 'Unable to load ingredient suggestions'));
   }, [router]);
 
   async function addItem(event: FormEvent<HTMLFormElement>) {
@@ -100,11 +107,40 @@ export default function VendorMenuPage() {
     }
   }
 
+  async function uploadImage(file?: File) {
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 2 * 1024 * 1024) {
+      setError('Choose a JPEG, PNG, or WebP image up to 2 MB.');
+      return;
+    }
+    setError(null);
+    setUploadingImage(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Could not read the selected image'));
+        reader.onload = () => typeof reader.result === 'string'
+          ? resolve(reader.result)
+          : reject(new Error('Could not read the selected image'));
+        reader.readAsDataURL(file);
+      });
+      const imageData = dataUrl.split(',')[1];
+      if (!imageData) throw new Error('Invalid image data');
+      const { path } = await apiClient.uploadVendorMenuImage(file.type, imageData);
+      setImageUrl(new URL(path, getApiBaseUrl()).toString());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to upload photo');
+    } finally {
+      setUploadingImage(false);
+    }
+  }
+
   if (!checked) return <main className="grid min-h-screen place-items-center text-sm text-slate-500">Opening menu…</main>;
 
   const field = 'mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-3 text-sm text-slate-950 outline-none focus:border-orange-500 focus:ring-4 focus:ring-orange-100';
   return (
     <main className="min-h-screen bg-slate-100">
+      <Navbar />
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-5 py-4">
           <div>
@@ -121,20 +157,27 @@ export default function VendorMenuPage() {
           <p className="mt-1 text-sm text-slate-500">Set the customer-facing description, cuisine, dietary type, price, and preparation time.</p>
           <form onSubmit={addItem} className="mt-5 space-y-4">
             <label className="block text-sm font-semibold text-slate-700">Dish name<input className={field} value={name} onChange={(e) => setName(e.target.value)} required maxLength={80} /></label>
-            <label className="block text-sm font-semibold text-slate-700">Description<textarea className={field} value={description} onChange={(e) => setDescription(e.target.value)} rows={3} maxLength={300} /></label>
+            <label className="block text-sm font-semibold text-slate-700">Description<textarea className={field} value={description} onChange={(e) => setDescription(e.target.value)} rows={3} maxLength={300} required /></label>
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="block text-sm font-semibold text-slate-700">Menu category<input className={field} value={category} onChange={(e) => setCategory(e.target.value)} required maxLength={50} placeholder="Mains, sides, drinks…" /></label>
               <label className="block text-sm font-semibold text-slate-700">Cuisine<input className={field} value={cuisine} onChange={(e) => setCuisine(e.target.value)} required maxLength={40} placeholder="e.g. South Indian" /></label>
               <label className="block text-sm font-semibold text-slate-700">Dietary type<select className={field} value={dietaryType} onChange={(e) => setDietaryType(e.target.value as DietaryType)}><option value="VEG">Vegetarian</option><option value="NON_VEG">Non-vegetarian</option><option value="VEGAN">Vegan</option></select></label>
-              <label className="block text-sm font-semibold text-slate-700">Price (₹)<input className={field} type="number" min="0.01" step="0.01" value={price} onChange={(e) => setPrice(e.target.value)} required /></label>
+              <label className="block text-sm font-semibold text-slate-700">Price (₹, inclusive of taxes)<input className={field} type="number" min="0.01" step="0.01" value={price} onChange={(e) => setPrice(e.target.value)} required /></label>
               <label className="block text-sm font-semibold text-slate-700">Prep time (minutes)<input className={field} type="number" min="1" max="240" step="1" value={prepMins} onChange={(e) => setPrepMins(e.target.value)} required /></label>
-              <label className="block text-sm font-semibold text-slate-700">Photo URL (optional)<input className={field} type="url" value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} placeholder="https://…" /></label>
+              <label className="block text-sm font-semibold text-slate-700">Photo upload (optional)<input className={field} type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => uploadImage(e.target.files?.[0])} /></label>
+              <label className="block text-sm font-semibold text-slate-700">Or paste photo URL<input className={field} type="url" value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} placeholder="https://…" /></label>
             </div>
-            <label className="block text-sm font-semibold text-slate-700">Ingredients, separated by commas<input className={field} value={ingredients} onChange={(e) => setIngredients(e.target.value)} placeholder="Tomato, basil, olive oil" /></label>
+            {uploadingImage && <p role="status" className="text-xs text-slate-500">Uploading photo…</p>}
+            {imageUrl && <img src={imageUrl} alt="Dish preview" className="h-32 w-32 rounded-xl object-cover" />}
+            <label className="block text-sm font-semibold text-slate-700">Ingredients, separated by commas<input className={field} value={ingredients} onChange={(e) => setIngredients(e.target.value)} placeholder="Tomato, basil, olive oil" required /></label>
+            {ingredientOptions.length > 0 && <div><p className="text-xs text-slate-500">Add an existing ingredient:</p><div className="mt-2 flex flex-wrap gap-2">{ingredientOptions.map((option) => <button key={option} type="button" onClick={() => setIngredients((current) => {
+              const entries = current.split(',').map((entry) => entry.trim()).filter(Boolean);
+              return entries.some((entry) => entry.toLowerCase() === option.toLowerCase()) ? current : [...entries, option].join(', ');
+            })} className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">{option} +</button>)}</div></div>}
             <fieldset><legend className="text-sm font-semibold text-slate-700">Contains</legend><div className="mt-2 flex flex-wrap gap-2">{allergenOptions.map((allergen) => <label key={allergen} className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold capitalize text-slate-700"><input type="checkbox" checked={allergens.includes(allergen)} onChange={(event) => setAllergens((current) => event.target.checked ? [...current, allergen] : current.filter((entry) => entry !== allergen))} />{allergen}</label>)}</div></fieldset>
             {error && <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2.5 text-sm text-rose-700">{error}</p>}
             {success && <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2.5 text-sm text-emerald-700">{success}</p>}
-            <button type="submit" disabled={busy} className="inline-flex items-center gap-2 rounded-xl bg-orange-600 px-4 py-3 text-sm font-bold text-white hover:bg-orange-700 disabled:opacity-60"><Plus className="h-4 w-4" />{busy ? 'Adding…' : 'Add dish'}</button>
+            <button type="submit" disabled={busy || uploadingImage} className="inline-flex items-center gap-2 rounded-xl bg-orange-600 px-4 py-3 text-sm font-bold text-white hover:bg-orange-700 disabled:opacity-60"><Plus className="h-4 w-4" />{busy ? 'Adding…' : 'Add dish'}</button>
           </form>
         </section>
 
@@ -153,7 +196,7 @@ export default function VendorMenuPage() {
                 {item.description && <p className="mt-2 text-sm leading-5 text-slate-600">{item.description}</p>}
                 {item.ingredients?.length ? <p className="mt-2 text-xs text-slate-500">Ingredients: {item.ingredients.join(', ')}</p> : null}
                 {item.allergens?.length ? <p className="mt-1 text-xs text-amber-700">Contains: {item.allergens.join(', ')}</p> : null}
-                <div className="mt-3 flex items-center justify-between"><p className="text-xs text-slate-400">{item.prepMins} min prep · {item.isAvailable ? 'Available' : 'Out of stock'}</p><button type="button" role="switch" aria-checked={item.isAvailable} onClick={() => toggleAvailability(item)} className={`relative h-6 w-11 rounded-full transition ${item.isAvailable ? 'bg-emerald-600' : 'bg-slate-300'}`}><span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition ${item.isAvailable ? 'left-6' : 'left-1'}`} /></button></div>
+                <div className="mt-3 flex items-center justify-between"><p className="text-xs text-slate-400">{item.prepMins} min prep · {item.isAvailable ? 'Available' : 'Out of stock'}</p><button type="button" role="switch" aria-label={`${item.name} availability`} aria-checked={item.isAvailable} onClick={() => toggleAvailability(item)} className={`relative h-6 w-11 rounded-full transition ${item.isAvailable ? 'bg-emerald-600' : 'bg-slate-300'}`}><span className={`absolute top-1 h-4 w-4 rounded-full bg-white transition ${item.isAvailable ? 'left-6' : 'left-1'}`} /></button></div>
               </article>
             ))}
           </div>

@@ -58,20 +58,31 @@ export function createFoodCourtClient(
 
   return {
     listMalls: () => request<{ malls: Mall[] }>('/api/malls'),
+    listNearbyFoodCourts: (latitude: number, longitude: number) =>
+      request<{ foodCourts: Array<Mall & { distanceKm: number }> }>(
+        `/api/malls/nearby?latitude=${encodeURIComponent(latitude)}&longitude=${encodeURIComponent(longitude)}`,
+      ),
     listFoodCourtsByPincode: (pincode: string) =>
       request<{ foodCourts: Mall[] }>(
         `/api/vendor/food-courts?pincode=${encodeURIComponent(pincode)}`,
       ),
+    getVendorMenuSuggestions: () =>
+      request<{ cuisines: string[]; ingredients: string[] }>('/api/vendor/menu-suggestions'),
     submitVendorApplication: (payload: VendorApplicationRequest) =>
       request<{ application: VendorApplication }>('/api/vendor/applications', {
         method: 'POST',
         body: JSON.stringify(payload),
       }),
     loginVendor: (loginId: string, password: string) =>
-      request<{ token: string; profile: VendorProfile }>('/api/vendor/login', {
+      request<
+        | { token: string; status: 'PENDING'; profile: null }
+        | { token: string; status: 'APPROVED'; profile: VendorProfile }
+      >('/api/vendor/login', {
         method: 'POST',
         body: JSON.stringify({ loginId, password }),
       }),
+    getVendorApplicationStatus: () =>
+      request<{ outletName: string; status: 'PENDING' | 'APPROVED' | 'REJECTED' }>('/api/vendor/application-status'),
     getVendorProfile: () => request<{ profile: VendorProfile }>('/api/vendor/me'),
     logoutVendor: () => request<{ ok: boolean }>('/api/vendor/logout', { method: 'POST' }),
     updateVendorMenuAvailability: (menuItemId: string, isAvailable: boolean) =>
@@ -87,10 +98,19 @@ export function createFoodCourtClient(
       request<{ report: VendorReport }>(
         `/api/vendor/reports?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
       ),
+    listVendorReportOrders: (from: string, to: string) =>
+      request<{ orders: OutletOrderRecord[] }>(
+        `/api/vendor/reports/orders?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+      ),
     createVendorMenuItem: (payload: CreateMenuItemRequest) =>
       request<{ menuItem: VendorProfile['menuItems'][number] }>('/api/vendor/menu-items', {
         method: 'POST',
         body: JSON.stringify(payload),
+      }),
+    uploadVendorMenuImage: (mimeType: string, imageData: string) =>
+      request<{ path: string }>('/api/vendor/menu-images', {
+        method: 'POST',
+        body: JSON.stringify({ mimeType, imageData }),
       }),
     createVendorStreamToken: () =>
       request<{ token: string }>('/api/vendor/stream-token', { method: 'POST' }),
@@ -109,7 +129,7 @@ export function createFoodCourtClient(
     logoutAdmin: () => request<{ ok: boolean }>('/api/admin/logout', { method: 'POST' }),
     getAdminOverview: () => request<{ overview: AdminOverview }>('/api/admin/overview'),
     requestCustomerOtp: (type: 'email' | 'mobile', contact: string) =>
-      request<{ ok: boolean; expiresInSeconds: number }>('/api/customer/otp/request', {
+      request<{ ok: boolean; expiresInSeconds: number; testCode?: string }>('/api/customer/otp/request', {
         method: 'POST',
         body: JSON.stringify({ type, contact }),
       }),
@@ -155,6 +175,9 @@ export function createFoodCourtClient(
     getOrder: (orderId: string) =>
       request<{ order: ParentOrder }>(`/api/orders/${encodeURIComponent(orderId)}`),
 
+    createOrderStreamToken: (orderId: string) =>
+      request<{ token: string }>(`/api/orders/${encodeURIComponent(orderId)}/stream-token`, { method: 'POST' }),
+
     listRecentOrders: () => request<{ orders: ParentOrder[] }>('/api/orders'),
 
     getOutletOrderBook: (outletId: string) =>
@@ -183,7 +206,7 @@ export function createFoodCourtClient(
     outletStreamUrl: (outletId: string, token: string) =>
       `${root}/api/stream/outlet/${encodeURIComponent(outletId)}?token=${encodeURIComponent(token)}`,
 
-    orderStreamUrl: (orderId: string) =>
-      `${root}/api/stream/order/${encodeURIComponent(orderId)}`,
+    orderStreamUrl: (orderId: string, token: string) =>
+      `${root}/api/stream/order/${encodeURIComponent(orderId)}?token=${encodeURIComponent(token)}`,
   };
 }

@@ -46,8 +46,7 @@ export default function App() {
 
   // Multi-outlet Tray
   const [cart, setCart] = useState<CartItem[]>([]);
-  const [customerName, setCustomerName] = useState('Anshul Thakur');
-  const [customerPhone, setCustomerPhone] = useState('9876543210');
+  const [customerName, setCustomerName] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('UPI');
   const [pendingCheckout, setPendingCheckout] =
     useState<CheckoutResponse | null>(null);
@@ -181,7 +180,6 @@ export default function App() {
       const res = await mobileApi.checkout({
         mallId: selectedMallId,
         customerName,
-        customerPhone,
         paymentMethod,
         items: cart.map((c) => ({
           menuItemId: c.menuItem.id,
@@ -442,7 +440,9 @@ export default function App() {
                             </Text>
                           </View>
 
-                          {qty === 0 ? (
+                          {!item.isAvailable ? (
+                            <Text style={styles.errorText}>Out of stock</Text>
+                          ) : qty === 0 ? (
                             <TouchableOpacity
                               disabled={!outlet.isOpen}
                               onPress={() => addToCart(item, outlet)}
@@ -520,18 +520,11 @@ export default function App() {
                 ))}
 
                 <View style={styles.outletCard}>
-                  <Text style={styles.filterLabel}>Pickup Contact</Text>
+                  <Text style={styles.filterLabel}>Pickup Contact · Verified account</Text>
                   <TextInput
                     value={customerName}
                     onChangeText={setCustomerName}
-                    placeholder="Customer Name"
-                    style={styles.searchInput}
-                  />
-                  <TextInput
-                    value={customerPhone}
-                    onChangeText={setCustomerPhone}
-                    placeholder="Phone Number"
-                    keyboardType="phone-pad"
+                    placeholder="Your Name"
                     style={styles.searchInput}
                   />
 

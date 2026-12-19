@@ -90,6 +90,8 @@ export default function VendorApprovalsPage() {
                     <p className="mt-3 inline-flex items-center gap-1.5 text-sm font-semibold text-slate-800"><MapPin className="h-4 w-4 text-orange-600" />{application.foodCourtName ?? application.newFoodCourtName} · {application.city} {application.pincode}</p>
                     {application.newFoodCourtAddress && <p className="mt-1 text-sm text-slate-500">New food court address: {application.newFoodCourtAddress}</p>}
                     <div className="mt-3 flex flex-wrap gap-1.5">{application.cuisines.map((cuisine) => <span key={cuisine} className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">{cuisine}</span>)}</div>
+                    {application.cuisineSubcategories && Object.entries(application.cuisineSubcategories).map(([cuisine, subcategories]) => subcategories.length > 0 && <p key={cuisine} className="mt-2 text-xs text-slate-600"><span className="font-semibold">{cuisine}:</span> {subcategories.join(', ')}</p>)}
+                    {application.newFoodCourtLatitude != null && application.newFoodCourtLongitude != null && <p className="mt-2 text-xs text-slate-500">Food court pin: {application.newFoodCourtLatitude}, {application.newFoodCourtLongitude}</p>}
                     <div className="mt-4 grid gap-1 text-sm text-slate-600 sm:grid-cols-2">
                       <p><span className="font-semibold text-slate-800">Contact:</span> {application.contactName}</p>
                       <p><span className="font-semibold text-slate-800">Login ID:</span> {application.loginId}</p>

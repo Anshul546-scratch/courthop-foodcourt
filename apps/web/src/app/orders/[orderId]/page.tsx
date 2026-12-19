@@ -38,6 +38,7 @@ export default function OrderDetailPage() {
   const [order, setOrder] = useState<ParentOrder | null>(null);
   const [streamConnected, setStreamConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notification, setNotification] = useState<string | null>(null);
 
   useEffect(() => {
     apiClient
@@ -49,10 +50,14 @@ export default function OrderDetailPage() {
   }, [orderId]);
 
   useEffect(() => {
-    const source = new EventSource(apiClient.orderStreamUrl(orderId));
-    source.onopen = () => setStreamConnected(true);
-    source.onerror = () => setStreamConnected(false);
-    source.onmessage = (evt) => {
+    let active = true;
+    let source: EventSource | undefined;
+    apiClient.createOrderStreamToken(orderId).then(({ token }) => {
+      if (!active) return;
+      source = new EventSource(apiClient.orderStreamUrl(orderId, token));
+      source.onopen = () => setStreamConnected(true);
+      source.onerror = () => setStreamConnected(false);
+      source.onmessage = (evt) => {
       try {
         const event = JSON.parse(evt.data) as OrderStreamEvent;
         if (event.type === 'connected') {
@@ -61,6 +66,9 @@ export default function OrderDetailPage() {
         }
         if (event.type === 'order.created' || event.type === 'order.updated') {
           const incoming = event.outletOrder;
+          if (event.type === 'order.updated') {
+            setNotification(`${incoming.outletName}: ${incoming.status.replaceAll('_', ' ')}`);
+          }
           setOrder((prev) => {
             if (!prev) return prev;
             const exists = prev.outletOrders.some((o) => o.id === incoming.id);
@@ -71,11 +79,15 @@ export default function OrderDetailPage() {
           });
         }
       } catch {
-        // Ignore malformed SSE event
+        setError('Received an unreadable order update');
       }
-    };
+      };
+    }).catch((err) => {
+      if (active) setError(err instanceof Error ? err.message : 'Unable to start live updates');
+    });
     return () => {
-      source.close();
+      active = false;
+      source?.close();
     };
   }, [orderId]);
 
@@ -109,6 +121,7 @@ export default function OrderDetailPage() {
             {error}
           </div>
         )}
+        {notification && <div role="status" className="mt-4 rounded-xl border border-orange-200 bg-orange-50 p-4 text-sm text-orange-800">Order update: {notification}</div>}
 
         {!order ? (
           <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
@@ -264,7 +277,7 @@ export default function OrderDetailPage() {
                   <span>{formatMoney(order.subtotalCents)}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span>GST (5%)</span>
+                  <span>GST included in item prices</span>
                   <span>{formatMoney(order.taxCents)}</span>
                 </div>
                 <div className="flex justify-between">

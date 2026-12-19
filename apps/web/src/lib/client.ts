@@ -39,16 +39,21 @@ function client() {
 
 export const apiClient: ReturnType<typeof createFoodCourtClient> = {
   listMalls: () => client().listMalls(),
+  listNearbyFoodCourts: (latitude, longitude) => client().listNearbyFoodCourts(latitude, longitude),
   listFoodCourtsByPincode: (pincode) => client().listFoodCourtsByPincode(pincode),
+  getVendorMenuSuggestions: () => client().getVendorMenuSuggestions(),
   submitVendorApplication: (payload) => client().submitVendorApplication(payload),
   loginVendor: (loginId, password) => client().loginVendor(loginId, password),
+  getVendorApplicationStatus: () => client().getVendorApplicationStatus(),
   getVendorProfile: () => client().getVendorProfile(),
   logoutVendor: () => client().logoutVendor(),
   updateVendorMenuAvailability: (menuItemId, isAvailable) =>
     client().updateVendorMenuAvailability(menuItemId, isAvailable),
   listVendorOrders: (from) => client().listVendorOrders(from),
   getVendorReport: (from, to) => client().getVendorReport(from, to),
+  listVendorReportOrders: (from, to) => client().listVendorReportOrders(from, to),
   createVendorMenuItem: (payload) => client().createVendorMenuItem(payload),
+  uploadVendorMenuImage: (mimeType, imageData) => client().uploadVendorMenuImage(mimeType, imageData),
   createVendorStreamToken: () => client().createVendorStreamToken(),
   loginAdmin: (loginId, password) => client().loginAdmin(loginId, password),
   listVendorApplications: () => client().listVendorApplications(),
@@ -66,6 +71,7 @@ export const apiClient: ReturnType<typeof createFoodCourtClient> = {
   checkout: (payload) => client().checkout(payload),
   confirmPayment: (payload) => client().confirmPayment(payload),
   getOrder: (orderId) => client().getOrder(orderId),
+  createOrderStreamToken: (orderId) => client().createOrderStreamToken(orderId),
   listRecentOrders: () => client().listRecentOrders(),
   getOutletOrderBook: (outletId) => client().getOutletOrderBook(outletId),
   updateOutletOrderStatus: (outletOrderId, status) =>
@@ -73,5 +79,5 @@ export const apiClient: ReturnType<typeof createFoodCourtClient> = {
   toggleOutletOpen: (outletId, isOpen) =>
     client().toggleOutletOpen(outletId, isOpen),
   outletStreamUrl: (outletId, token) => client().outletStreamUrl(outletId, token),
-  orderStreamUrl: (orderId) => client().orderStreamUrl(orderId),
+  orderStreamUrl: (orderId, token) => client().orderStreamUrl(orderId, token),
 };

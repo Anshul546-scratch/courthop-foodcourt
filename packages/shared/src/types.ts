@@ -21,6 +21,9 @@ export interface Mall {
   floorSummary: string;
   openHours: string;
   currency: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  distanceKm?: number;
 }
 
 export interface Outlet {
@@ -32,6 +35,7 @@ export interface Outlet {
   stallCode: string;
   tagline: string;
   cuisines: string[];
+  cuisineSubcategories?: Record<string, string[]>;
   rating: number;
   reviewCount: number;
   avgPrepMins: number;
@@ -48,7 +52,10 @@ export interface VendorApplicationRequest {
   mallId?: string;
   newFoodCourtName?: string;
   newFoodCourtAddress?: string;
+  newFoodCourtLatitude?: number;
+  newFoodCourtLongitude?: number;
   cuisines: string[];
+  cuisineSubcategories?: Record<string, string[]>;
   contactName: string;
   email: string;
   phone: string;
@@ -66,7 +73,10 @@ export interface VendorApplication {
   foodCourtName: string | null;
   newFoodCourtName: string | null;
   newFoodCourtAddress: string | null;
+  newFoodCourtLatitude?: number | null;
+  newFoodCourtLongitude?: number | null;
   cuisines: string[];
+  cuisineSubcategories?: Record<string, string[]>;
   contactName: string;
   email: string;
   phone: string;

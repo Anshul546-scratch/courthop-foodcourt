@@ -1,20 +1,32 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { createApp } from '../src/app';
 import { hashPassword, issueCustomerSession } from '../src/auth';
+import { initDatabase } from '../src/db';
+import { verifyCustomerOtp } from '../src/otp';
 
-async function startTestServer() {
+async function startTestServer(uploadsDir?: string) {
   const previousAdminId = process.env.SHOPHOP_ADMIN_LOGIN_ID;
   const previousAdminPassword = process.env.SHOPHOP_ADMIN_PASSWORD;
+  const previousUploadsDir = process.env.SHOPHOP_UPLOADS_DIR;
   process.env.SHOPHOP_ADMIN_LOGIN_ID = 'test-admin';
   process.env.SHOPHOP_ADMIN_PASSWORD = 'test-admin-password';
+  if (uploadsDir) process.env.SHOPHOP_UPLOADS_DIR = uploadsDir;
   const { app, db } = createApp(':memory:');
   const customerId = 'test-customer';
   db.prepare(
     'INSERT INTO customers (id, email, phone, display_name, created_at) VALUES (?, ?, ?, ?, ?)',
   ).run(customerId, 'customer@example.com', '9876543210', 'Test Customer', new Date().toISOString());
   const customerToken = issueCustomerSession(db, customerId);
+  db.prepare(
+    'INSERT INTO customers (id, email, phone, display_name, created_at) VALUES (?, ?, ?, ?, ?)',
+  ).run('other-customer', 'other@example.com', null, 'Other Customer', new Date().toISOString());
+  const otherCustomerToken = issueCustomerSession(db, 'other-customer');
   for (const [loginId, outletId] of [
     ['test-spice', 'out-spice-route'],
     ['test-napoli', 'out-napoli-slice'],
@@ -32,7 +44,9 @@ async function startTestServer() {
   const baseUrl = `http://127.0.0.1:${port}`;
   return {
     baseUrl,
+    db,
     customerToken,
+    otherCustomerToken,
     loginVendor: async (loginId = 'test-spice') => {
       const response = await fetch(`${baseUrl}/api/vendor/login`, {
         method: 'POST',
@@ -51,6 +65,8 @@ async function startTestServer() {
       else process.env.SHOPHOP_ADMIN_LOGIN_ID = previousAdminId;
       if (previousAdminPassword === undefined) delete process.env.SHOPHOP_ADMIN_PASSWORD;
       else process.env.SHOPHOP_ADMIN_PASSWORD = previousAdminPassword;
+      if (previousUploadsDir === undefined) delete process.env.SHOPHOP_UPLOADS_DIR;
+      else process.env.SHOPHOP_UPLOADS_DIR = previousUploadsDir;
     },
   };
 }
@@ -93,6 +109,99 @@ test('multi-filter exploration narrows outlets and items accurately', async () =
   }
 });
 
+test('nearby food court lookup sorts stored map locations by distance', async () => {
+  const srv = await startTestServer();
+  try {
+    const response = await fetch(
+      `${srv.baseUrl}/api/malls/nearby?latitude=18.9388&longitude=72.8354`,
+    );
+    assert.equal(response.status, 200);
+    const { foodCourts } = await response.json() as {
+      foodCourts: Array<{ id: string; distanceKm: number }>;
+    };
+    assert.equal(foodCourts[0].id, 'mall-skyline');
+    assert.equal(foodCourts[0].distanceKm, 0);
+    assert.equal((await fetch(`${srv.baseUrl}/api/malls/nearby?latitude=91&longitude=0`)).status, 400);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('test OTP mode uses 123456 only outside production', async () => {
+  const oldMode = process.env.SHOPHOP_OTP_TEST_MODE;
+  const oldNodeEnv = process.env.NODE_ENV;
+  const oldSecret = process.env.SHOPHOP_OTP_SECRET;
+  process.env.SHOPHOP_OTP_TEST_MODE = 'true';
+  process.env.NODE_ENV = 'test';
+  delete process.env.SHOPHOP_OTP_SECRET;
+  const srv = await startTestServer();
+  try {
+    const requested = await fetch(`${srv.baseUrl}/api/customer/otp/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'email', contact: 'otp@example.com' }),
+    });
+    assert.equal(requested.status, 200);
+    assert.equal((await requested.json() as { testCode: string }).testCode, '123456');
+    process.env.NODE_ENV = 'production';
+    const productionRequest = await fetch(`${srv.baseUrl}/api/customer/otp/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'email', contact: 'prod@example.com' }),
+    });
+    assert.equal(productionRequest.status, 503);
+    process.env.NODE_ENV = 'test';
+    const verified = await fetch(`${srv.baseUrl}/api/customer/otp/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'email', contact: 'otp@example.com', code: '123456' }),
+    });
+    assert.equal(verified.status, 200);
+  } finally {
+    await srv.close();
+    if (oldMode === undefined) delete process.env.SHOPHOP_OTP_TEST_MODE;
+    else process.env.SHOPHOP_OTP_TEST_MODE = oldMode;
+    if (oldNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = oldNodeEnv;
+    if (oldSecret === undefined) delete process.env.SHOPHOP_OTP_SECRET;
+    else process.env.SHOPHOP_OTP_SECRET = oldSecret;
+  }
+});
+
+test('vendor photo upload requires authorization and validates image bytes', async () => {
+  const uploadsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shophop-upload-test-'));
+  const srv = await startTestServer(uploadsDir);
+  try {
+    const unauthorized = await fetch(`${srv.baseUrl}/api/vendor/menu-images`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mimeType: 'image/png', imageData: 'aGVsbG8=' }),
+    });
+    assert.equal(unauthorized.status, 401);
+    const token = await srv.loginVendor();
+    const invalid = await fetch(`${srv.baseUrl}/api/vendor/menu-images`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ mimeType: 'image/png', imageData: 'aGVsbG8=' }),
+    });
+    assert.equal(invalid.status, 400);
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lWQAAAAASUVORK5CYII=';
+    const uploaded = await fetch(`${srv.baseUrl}/api/vendor/menu-images`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ mimeType: 'image/png', imageData: png }),
+    });
+    assert.equal(uploaded.status, 201);
+    const { path: imagePath } = await uploaded.json() as { path: string };
+    const imageResponse = await fetch(`${srv.baseUrl}${imagePath}`);
+    assert.equal(imageResponse.status, 200);
+    assert.equal(imageResponse.headers.get('content-type'), 'image/png');
+  } finally {
+    await srv.close();
+    await fs.rm(uploadsDir, { recursive: true, force: true });
+  }
+});
+
 test('vendor application requires admin approval before login and outlet creation', async () => {
   const srv = await startTestServer();
   try {
@@ -102,36 +211,64 @@ test('vendor application requires admin approval before login and outlet creatio
     const courts = await courtsResponse.json() as { foodCourts: Array<{ id: string }> };
     assert.ok(courts.foodCourts.some((court) => court.id === 'mall-orion'));
 
+    const applicationDetails = {
+      outletName: 'Test Noodle House',
+      outletAddress: 'Unit 12, Level 2',
+      pincode: '110001',
+      city: 'New Delhi',
+      newFoodCourtName: 'Central Delhi Food Hall',
+      newFoodCourtAddress: '100 Market Road',
+      newFoodCourtLatitude: 28.6329,
+      newFoodCourtLongitude: 77.2195,
+      cuisines: ['Chinese', 'Noodles'],
+      cuisineSubcategories: { Chinese: ['Szechuan', 'Hakka'] },
+      contactName: 'Test Owner',
+      email: 'owner@example.test',
+      phone: '+91 9876543210',
+      loginId: 'test-noodles',
+      password: 'strong-test-password',
+    };
+    const invalidApplication = await fetch(`${srv.baseUrl}/api/vendor/applications`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${srv.customerToken}` },
+      body: JSON.stringify({ ...applicationDetails, cuisines: [] }),
+    });
+    assert.equal(invalidApplication.status, 400);
+
     const applicationResponse = await fetch(`${srv.baseUrl}/api/vendor/applications`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${srv.customerToken}` },
-      body: JSON.stringify({
-        outletName: 'Test Noodle House',
-        outletAddress: 'Unit 12, Level 2',
-        pincode: '110001',
-        city: 'New Delhi',
-        newFoodCourtName: 'Central Delhi Food Hall',
-        newFoodCourtAddress: '100 Market Road',
-        cuisines: ['Chinese', 'Noodles'],
-        contactName: 'Test Owner',
-        email: 'owner@example.test',
-        phone: '+91 9876543210',
-        loginId: 'test-noodles',
-        password: 'strong-test-password',
-      }),
+      body: JSON.stringify(applicationDetails),
     });
     assert.equal(applicationResponse.status, 201);
     const { application } = await applicationResponse.json() as {
-      application: { id: string; status: string };
+      application: { id: string; status: string; cuisineSubcategories: Record<string, string[]> };
     };
     assert.equal(application.status, 'PENDING');
+    assert.deepEqual(application.cuisineSubcategories, { Chinese: ['Szechuan', 'Hakka'] });
+    const duplicateLogin = await fetch(`${srv.baseUrl}/api/vendor/applications`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${srv.customerToken}` },
+      body: JSON.stringify({ ...applicationDetails, loginId: 'TEST-NOODLES', outletName: 'Another Outlet' }),
+    });
+    assert.equal(duplicateLogin.status, 409);
 
     const pendingLogin = await fetch(`${srv.baseUrl}/api/vendor/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ loginId: 'test-noodles', password: 'strong-test-password' }),
     });
-    assert.equal(pendingLogin.status, 403);
+    assert.equal(pendingLogin.status, 200);
+    const pending = await pendingLogin.json() as { token: string; status: string };
+    assert.equal(pending.status, 'PENDING');
+    const pendingProfile = await fetch(`${srv.baseUrl}/api/vendor/me`, {
+      headers: { Authorization: `Bearer ${pending.token}` },
+    });
+    assert.equal(pendingProfile.status, 401);
+    const applicationStatus = await fetch(`${srv.baseUrl}/api/vendor/application-status`, {
+      headers: { Authorization: `Bearer ${pending.token}` },
+    });
+    assert.equal((await applicationStatus.json() as { status: string }).status, 'PENDING');
 
     const unauthorizedQueue = await fetch(`${srv.baseUrl}/api/admin/applications`);
     assert.equal(unauthorizedQueue.status, 401);
@@ -169,23 +306,40 @@ test('vendor application requires admin approval before login and outlet creatio
     assert.equal(vendorLogin.status, 200);
     const { token: vendorToken, profile } = await vendorLogin.json() as {
       token: string;
-      profile: { outlet: { id: string; isOpen: boolean }; mall: { pincode: string } };
+      profile: { outlet: { id: string; isOpen: boolean; cuisineSubcategories: Record<string, string[]> }; mall: { pincode: string; latitude: number | null; longitude: number | null } };
     };
     assert.equal(profile.outlet.isOpen, false);
     assert.equal(profile.mall.pincode, '110001');
+    assert.equal(profile.mall.latitude, 28.6329);
+    assert.equal(profile.mall.longitude, 77.2195);
+    assert.deepEqual(profile.outlet.cuisineSubcategories, { Chinese: ['Szechuan', 'Hakka'] });
+
+    const dish = {
+      name: 'Chili Garlic Noodles',
+      description: 'Wok tossed noodles',
+      category: 'Noodles',
+      cuisine: 'Chinese',
+      dietaryType: 'VEG',
+      priceCents: 18900,
+      prepMins: 12,
+      ingredients: ['Garlic', 'Noodles'],
+    };
+    for (const invalidDish of [
+      { ...dish, description: '   ' },
+      { ...dish, ingredients: [' ', ''] },
+    ]) {
+      const invalidResponse = await fetch(`${srv.baseUrl}/api/vendor/menu-items`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${vendorToken}` },
+        body: JSON.stringify(invalidDish),
+      });
+      assert.equal(invalidResponse.status, 400);
+    }
 
     const menuResponse = await fetch(`${srv.baseUrl}/api/vendor/menu-items`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${vendorToken}` },
-      body: JSON.stringify({
-        name: 'Chili Garlic Noodles',
-        description: 'Wok tossed noodles',
-        category: 'Noodles',
-        cuisine: 'Chinese',
-        dietaryType: 'VEG',
-        priceCents: 18900,
-        prepMins: 12,
-      }),
+      body: JSON.stringify(dish),
     });
     assert.equal(menuResponse.status, 201);
     const { menuItem } = await menuResponse.json() as {
@@ -199,6 +353,10 @@ test('vendor application requires admin approval before login and outlet creatio
       profile: { menuItems: Array<{ id: string }> };
     };
     assert.ok(refreshedProfile.profile.menuItems.some((item) => item.id === menuItem.id));
+    const suggestions = await fetch(`${srv.baseUrl}/api/vendor/menu-suggestions`);
+    const options = await suggestions.json() as { cuisines: string[]; ingredients: string[] };
+    assert.ok(options.cuisines.includes('Chinese'));
+    assert.ok(options.ingredients.includes('Garlic'));
   } finally {
     await srv.close();
   }
@@ -252,6 +410,144 @@ test('checkout rejects customers without a verified session', async () => {
   }
 });
 
+test('only the latest OTP can be used, and it cannot be replayed', () => {
+  const oldSecret = process.env.SHOPHOP_OTP_SECRET;
+  process.env.SHOPHOP_OTP_SECRET = 'test-secret';
+  const db = initDatabase(':memory:');
+  try {
+    const hash = (code: string) => crypto.createHmac('sha256', 'test-secret').update(code).digest('hex');
+    const insert = db.prepare(
+      `INSERT INTO customer_otp_requests (id, contact_type, contact_value, code_hash, expires_at, sent_at)
+       VALUES (?, 'email', 'otp@example.com', ?, ?, ?)`,
+    );
+    const expires = new Date(Date.now() + 600000).toISOString();
+    insert.run('old', hash('123456'), expires, new Date(Date.now() - 60000).toISOString());
+    insert.run('new', hash('654321'), expires, new Date().toISOString());
+    assert.throws(() => verifyCustomerOtp(db, 'email', 'otp@example.com', '123456'));
+    assert.equal(verifyCustomerOtp(db, 'email', 'otp@example.com', '654321').email, 'otp@example.com');
+    assert.throws(() => verifyCustomerOtp(db, 'email', 'otp@example.com', '123456'));
+    assert.throws(() => verifyCustomerOtp(db, 'email', 'otp@example.com', '654321'));
+  } finally {
+    db.close();
+    if (oldSecret === undefined) delete process.env.SHOPHOP_OTP_SECRET;
+    else process.env.SHOPHOP_OTP_SECRET = oldSecret;
+  }
+});
+
+test('out-of-stock dishes remain visible but cannot be ordered', async () => {
+  const srv = await startTestServer();
+  try {
+    const token = await srv.loginVendor();
+    await setOutletOpen(srv.baseUrl, token, 'out-spice-route');
+    const changed = await fetch(`${srv.baseUrl}/api/vendor/menu-items/item-sr-1/availability`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ isAvailable: false }),
+    });
+    assert.equal(changed.status, 200);
+    const explore = await fetch(`${srv.baseUrl}/api/malls/mall-orion/explore`);
+    const { items } = await explore.json() as { items: Array<{ id: string; isAvailable: boolean }> };
+    assert.equal(items.find((item) => item.id === 'item-sr-1')?.isAvailable, false);
+    const checkout = await fetch(`${srv.baseUrl}/api/orders/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${srv.customerToken}` },
+      body: JSON.stringify({
+        mallId: 'mall-orion', customerName: 'Owner', paymentMethod: 'UPI',
+        items: [{ menuItemId: 'item-sr-1', quantity: 1 }],
+      }),
+    });
+    assert.equal(checkout.status, 409);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('customer orders, payments, and live streams are restricted to the owner', async () => {
+  const srv = await startTestServer();
+  const abort = new AbortController();
+  try {
+    const vendor = await srv.loginVendor();
+    await setOutletOpen(srv.baseUrl, vendor, 'out-spice-route');
+    const checkout = await fetch(`${srv.baseUrl}/api/orders/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${srv.customerToken}` },
+      body: JSON.stringify({
+        mallId: 'mall-orion', customerName: 'Owner', paymentMethod: 'UPI',
+        items: [{ menuItemId: 'item-sr-1', quantity: 1 }],
+      }),
+    });
+    assert.equal(checkout.status, 201);
+    const { order, paymentIntent } = await checkout.json() as {
+      order: { id: string }; paymentIntent: { paymentId: string };
+    };
+    assert.equal((await fetch(`${srv.baseUrl}/api/orders`)).status, 401);
+    assert.equal((await fetch(`${srv.baseUrl}/api/orders/${order.id}`)).status, 401);
+    assert.equal((await fetch(`${srv.baseUrl}/api/stream/order/${order.id}`)).status, 401);
+    assert.equal((await fetch(`${srv.baseUrl}/api/orders/${order.id}`, {
+      headers: { Authorization: `Bearer ${srv.otherCustomerToken}` },
+    })).status, 404);
+    assert.equal((await fetch(`${srv.baseUrl}/api/orders/${order.id}/stream-token`, {
+      method: 'POST', headers: { Authorization: `Bearer ${srv.otherCustomerToken}` },
+    })).status, 404);
+    assert.equal((await fetch(`${srv.baseUrl}/api/payments/confirm`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${srv.otherCustomerToken}` },
+      body: JSON.stringify({ paymentId: paymentIntent.paymentId, outcome: 'SUCCESS' }),
+    })).status, 404);
+    assert.equal((await fetch(`${srv.baseUrl}/api/payments/confirm`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${vendor}` },
+      body: JSON.stringify({ paymentId: paymentIntent.paymentId, outcome: 'SUCCESS' }),
+    })).status, 401);
+    const ownOrders = await fetch(`${srv.baseUrl}/api/orders`, {
+      headers: { Authorization: `Bearer ${srv.customerToken}` },
+    });
+    assert.equal((await ownOrders.json() as { orders: unknown[] }).orders.length, 1);
+    const streamToken = await fetch(`${srv.baseUrl}/api/orders/${order.id}/stream-token`, {
+      method: 'POST', headers: { Authorization: `Bearer ${srv.customerToken}` },
+    });
+    const { token } = await streamToken.json() as { token: string };
+    assert.equal((await fetch(`${srv.baseUrl}/api/stream/order/not-this-order?token=${token}`)).status, 401);
+    const stream = await fetch(`${srv.baseUrl}/api/stream/order/${order.id}?token=${token}`, { signal: abort.signal });
+    assert.equal(stream.status, 200);
+  } finally {
+    abort.abort();
+    await srv.close();
+  }
+});
+
+test('vendor order dashboard is limited to 30 days while reports include older orders', async () => {
+  const srv = await startTestServer();
+  try {
+    const token = await srv.loginVendor();
+    await setOutletOpen(srv.baseUrl, token, 'out-spice-route');
+    const checkout = await fetch(`${srv.baseUrl}/api/orders/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${srv.customerToken}` },
+      body: JSON.stringify({
+        mallId: 'mall-orion', customerName: 'Owner', paymentMethod: 'UPI',
+        items: [{ menuItemId: 'item-sr-1', quantity: 1 }],
+      }),
+    });
+    const { paymentIntent } = await checkout.json() as { paymentIntent: { paymentId: string } };
+    const confirm = await fetch(`${srv.baseUrl}/api/payments/confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${srv.customerToken}` },
+      body: JSON.stringify({ paymentId: paymentIntent.paymentId, outcome: 'SUCCESS' }),
+    });
+    assert.equal(confirm.status, 200);
+    const old = new Date(Date.now() - 45 * 86400000).toISOString();
+    srv.db.prepare('UPDATE outlet_orders SET created_at = ?').run(old);
+    const headers = { Authorization: `Bearer ${token}` };
+    const dashboard = await fetch(`${srv.baseUrl}/api/vendor/outlets/out-spice-route/orders`, { headers });
+    assert.equal((await dashboard.json() as { orders: unknown[] }).orders.length, 0);
+    const from = encodeURIComponent(new Date(Date.now() - 60 * 86400000).toISOString());
+    const to = encodeURIComponent(new Date().toISOString());
+    const report = await fetch(`${srv.baseUrl}/api/vendor/reports/orders?from=${from}&to=${to}`, { headers });
+    assert.equal((await report.json() as { orders: unknown[] }).orders.length, 1);
+  } finally {
+    await srv.close();
+  }
+});
+
 test('failed payment does not create outlet order book entries', async () => {
   const srv = await startTestServer();
   try {
@@ -275,7 +571,7 @@ test('failed payment does not create outlet order book entries', async () => {
 
     const confirmRes = await fetch(`${srv.baseUrl}/api/payments/confirm`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${srv.customerToken}` },
       body: JSON.stringify({
         paymentId: paymentIntent.paymentId,
         outcome: 'FAILED',
@@ -366,7 +662,7 @@ test('multi-outlet checkout routes split sub-orders and streams live SSE events'
 
     const confirmRes = await fetch(`${srv.baseUrl}/api/payments/confirm`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${spiceToken}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${srv.customerToken}` },
       body: JSON.stringify({
         paymentId: paymentIntent.paymentId,
         outcome: 'SUCCESS',

@@ -21,7 +21,9 @@ export function initDatabase(dbPath: string): DatabaseSync {
       address TEXT NOT NULL DEFAULT '',
       floor_summary TEXT NOT NULL,
       open_hours TEXT NOT NULL,
-      currency TEXT NOT NULL DEFAULT 'INR'
+      currency TEXT NOT NULL DEFAULT 'INR',
+      latitude REAL,
+      longitude REAL
     );
 
     CREATE TABLE IF NOT EXISTS outlets (
@@ -33,6 +35,7 @@ export function initDatabase(dbPath: string): DatabaseSync {
       stall_code TEXT NOT NULL,
       tagline TEXT NOT NULL,
       cuisines_json TEXT NOT NULL,
+      cuisine_subcategories_json TEXT NOT NULL DEFAULT '{}',
       rating REAL NOT NULL,
       review_count INTEGER NOT NULL,
       avg_prep_mins INTEGER NOT NULL,
@@ -120,7 +123,10 @@ export function initDatabase(dbPath: string): DatabaseSync {
       mall_id TEXT REFERENCES malls(id),
       new_food_court_name TEXT,
       new_food_court_address TEXT,
+      new_food_court_latitude REAL,
+      new_food_court_longitude REAL,
       cuisines_json TEXT NOT NULL,
+      cuisine_subcategories_json TEXT NOT NULL DEFAULT '{}',
       contact_name TEXT NOT NULL,
       email TEXT NOT NULL,
       phone TEXT NOT NULL,
@@ -177,11 +183,23 @@ export function initDatabase(dbPath: string): DatabaseSync {
       customer_id TEXT NOT NULL REFERENCES customers(id),
       expires_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS customer_stream_tokens (
+      token_hash TEXT PRIMARY KEY,
+      order_id TEXT NOT NULL REFERENCES orders(id),
+      expires_at TEXT NOT NULL
+    );
   `);
 
   ensureColumn(db, 'malls', 'pincode', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'malls', 'address', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'malls', 'latitude', 'REAL');
+  ensureColumn(db, 'malls', 'longitude', 'REAL');
   ensureColumn(db, 'outlets', 'address', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'outlets', 'cuisine_subcategories_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, 'vendor_applications', 'cuisine_subcategories_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, 'vendor_applications', 'new_food_court_latitude', 'REAL');
+  ensureColumn(db, 'vendor_applications', 'new_food_court_longitude', 'REAL');
   ensureColumn(db, 'menu_items', 'image_url', 'TEXT');
   ensureColumn(db, 'menu_items', 'ingredients_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'menu_items', 'allergens_json', "TEXT NOT NULL DEFAULT '[]'");
@@ -193,6 +211,14 @@ export function initDatabase(dbPath: string): DatabaseSync {
   db.prepare(
     `UPDATE malls SET pincode = '400001', address = 'Level 4, Harbour Terrace'
      WHERE id = 'mall-skyline' AND pincode = ''`,
+  ).run();
+  db.prepare(
+    `UPDATE malls SET latitude = 12.9698, longitude = 77.7500
+     WHERE id = 'mall-orion' AND latitude IS NULL`,
+  ).run();
+  db.prepare(
+    `UPDATE malls SET latitude = 18.9388, longitude = 72.8354
+     WHERE id = 'mall-skyline' AND latitude IS NULL`,
   ).run();
   seedIfEmpty(db);
   return db;
@@ -210,7 +236,7 @@ function seedIfEmpty(db: DatabaseSync) {
   if (row.count > 0) return;
 
   const insertMall = db.prepare(
-    'INSERT INTO malls (id, name, city, pincode, address, floor_summary, open_hours, currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO malls (id, name, city, pincode, address, floor_summary, open_hours, currency, latitude, longitude) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   );
   const insertOutlet = db.prepare(
     `INSERT INTO outlets (
@@ -240,6 +266,8 @@ function seedIfEmpty(db: DatabaseSync) {
       'Level 3 · Central Atrium (18 Stalls)',
       '10:00 AM – 11:00 PM',
       'INR',
+      12.9698,
+      77.7500,
     );
     insertMall.run(
       'mall-skyline',
@@ -250,6 +278,8 @@ function seedIfEmpty(db: DatabaseSync) {
       'Level 4 · Harbour Terrace (12 Stalls)',
       '11:00 AM – 11:30 PM',
       'INR',
+      18.9388,
+      72.8354,
     );
 
     // Outlets for Orion Central Food Court
