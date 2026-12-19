@@ -18,7 +18,7 @@ export default function VendorApplicationPage() {
   const [newFoodCourtName, setNewFoodCourtName] = useState('');
   const [newFoodCourtAddress, setNewFoodCourtAddress] = useState('');
   const [cuisines, setCuisines] = useState('');
-  const [cuisineSubcategories, setCuisineSubcategories] = useState<Record<string, string[]>>({});
+  const [cuisineSubcategories, setCuisineSubcategories] = useState<Record<string, string>>({});
   const [foodCourtLatitude, setFoodCourtLatitude] = useState('');
   const [foodCourtLongitude, setFoodCourtLongitude] = useState('');
   const [cuisineOptions, setCuisineOptions] = useState<string[]>([]);
@@ -85,9 +85,11 @@ export default function VendorApplicationPage() {
         newFoodCourtLongitude: foodCourtChoice !== '__new__' || !foodCourtLongitude ? undefined : Number(foodCourtLongitude),
         cuisines: cuisines.split(',').map((entry) => entry.trim()).filter(Boolean),
         cuisineSubcategories: Object.fromEntries(
-          Object.entries(cuisineSubcategories).filter(([parent]) =>
-            cuisines.split(',').some((entry) => entry.trim().toLowerCase() === parent.toLowerCase()),
-          ),
+          Object.entries(cuisineSubcategories)
+            .filter(([parent]) =>
+              cuisines.split(',').some((entry) => entry.trim().toLowerCase() === parent.toLowerCase()),
+            )
+            .map(([parent, value]) => [parent, value.split(',').map((entry) => entry.trim()).filter(Boolean)]),
         ),
         contactName,
         email,
@@ -169,7 +171,7 @@ export default function VendorApplicationPage() {
                   const entries = current.split(',').map((entry) => entry.trim()).filter(Boolean);
                   return entries.some((entry) => entry.toLowerCase() === option.toLowerCase()) ? current : [...entries, option].join(', ');
                 })} className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">{option} +</button>)}</div></div>}
-                {cuisineParents.map((parent) => <label key={parent} className={labelClass}>{parent} subcategories <span className="font-normal text-slate-400">(comma-separated, optional)</span><input className={fieldClass} value={(cuisineSubcategories[parent] ?? []).join(', ')} onChange={(event) => setCuisineSubcategories((current) => ({ ...current, [parent]: event.target.value.split(',').map((entry) => entry.trim()).filter(Boolean) }))} placeholder={`e.g. ${parent} specialities`} /></label>)}
+                {cuisineParents.map((parent) => <label key={parent} className={labelClass}>{parent} subcategories <span className="font-normal text-slate-400">(comma-separated, optional)</span><input className={fieldClass} value={cuisineSubcategories[parent] ?? ''} onChange={(event) => setCuisineSubcategories((current) => ({ ...current, [parent]: event.target.value }))} placeholder={`e.g. ${parent} specialities`} /></label>)}
               </fieldset>
 
               <fieldset className="space-y-4 border-t border-slate-100 pt-6">
